@@ -20,6 +20,7 @@ from plyfile import PlyData, PlyElement
 from cotracker_infer import _load_model
 from aggregate_flow_masks import _mask_from_pair
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from utils.image_utils import composite_over_white, foreground_mask
 from utils.sequence_utils import read_sequence_transforms, colmap_directory, colmap_reader
 
 
@@ -32,7 +33,7 @@ def load_transform_cameras(source):
         camera_id = int(relative.stem)
         if relative.is_absolute() or '..' in relative.parts or camera_id in cameras or camera_id < 0:
             raise ValueError(f'Invalid or duplicate camera path: {relative}')
-        with_shape = cv2.imread(str(source / '0' / relative))
+        with_shape = cv2.imread(str(source / '0' / relative), cv2.IMREAD_UNCHANGED)
         if with_shape is None:
             raise FileNotFoundError(source / '0' / relative)
         h, w = with_shape.shape[:2]
@@ -59,6 +60,22 @@ def main():
     parser.add_argument('--input-format', choices=['auto', 'colmap', 'transforms'], default='auto')
     parser.add_argument('--camera-selection', type=Path,
                         help='Use only numeric camera IDs in this transforms JSON; calibration still comes from the selected input format')
+    parser.add_argument('--preserve-aspect', action='store_true',
+                        help='Resize the source frames with a uniform scale and pad the '
+                             'remaining canvas with white instead of stretching them to the '
+                             'output size.  A 4:3 source (4096x3000) would otherwise be '
+                             'squashed into 16:9, which makes fl_x and fl_y differ and '
+                             'distorts every track and correspondence computed on it.')
+    parser.add_argument('--visibility-resolution', choices=['canvas', 'native'], default='canvas',
+                        help='Resolution CoTracker runs at.  "canvas" uses the prepared '
+                             '1920x1080 frames (the default).  "native" feeds the '
+                             'untouched source frames, so the foreground mask keeps full '
+                             'detail and the query points land on real pixels; the '
+                             'visibility grid stays 81x144 and is mapped back into the '
+                             'prepared canvas.  Note that CoTracker itself always '
+                             'computes on its internal 384x512 model resolution, so this '
+                             'improves the mask and the query placement, not the '
+                             'internal features.')
     args = parser.parse_args()
     cv2.setNumThreads(4)
     torch.set_num_threads(4)
@@ -102,6 +119,22 @@ def main():
             raise ValueError(f'Selected cameras missing calibration: {set(selected_ids) - available_ids}')
         images = [image for image in images if int(Path(image.name).stem) in set(selected_ids)]
     width, height = 1920, 1080
+
+    def layout(source_w, source_h):
+        """Return (scale, content_w, content_h, pad_x, pad_y) for one camera.
+
+        Without --preserve-aspect the source is stretched to the full canvas,
+        exactly like before.  With it, a single uniform scale is used and the
+        leftover canvas is padded with white, so square source pixels stay
+        square and fl_x == fl_y.
+        """
+        if not args.preserve_aspect:
+            return None
+        scale = min(width / source_w, height / source_h)
+        content_w = int(round(source_w * scale))
+        content_h = int(round(source_h * scale))
+        return scale, content_w, content_h, (width - content_w) // 2, (height - content_h) // 2
+
     frames = []
     for image in images:
         camera = cameras[image.camera_id]
@@ -116,9 +149,25 @@ def main():
             world_to_camera = np.eye(4)
             world_to_camera[:3, :3] = image.qvec2rotmat()
             world_to_camera[:3, 3] = image.tvec
+        place = layout(camera.width, camera.height)
+        if place is None:
+            scale_x, scale_y = width / camera.width, height / camera.height
+        else:
+            # Use the scale of the content box that is actually written out, so
+            # that (u' - cx') / fl_x' reproduces (u - cx) / fl_x exactly on
+            # both axes.  The two axes can differ by the rounding of the
+            # content box (<0.1%), which is far below the anisotropy of a
+            # stretched resize.
+            scale_x = place[1] / camera.width
+            scale_y = place[2] / camera.height
+        # The source principal point is asserted to be centred, and the
+        # rasteriser assumes a centred principal point as well, so the padded
+        # canvas keeps cx = width/2 and cy = height/2.  With a uniform scale
+        # the ray direction ((u - cx) / fl) is then identical to the source
+        # one, so the images and the lens calibration stay consistent.
         frames.append(dict(file_path=image.name, w=width, h=height,
-                           fl_x=float(fx * width / camera.width),
-                           fl_y=float(fy * height / camera.height), cx=width/2, cy=height/2,
+                           fl_x=float(fx * scale_x),
+                           fl_y=float(fy * scale_y), cx=width/2, cy=height/2,
                            transform_matrix=(np.linalg.inv(world_to_camera) @
                                              np.diag([1, -1, -1, 1])).tolist()))
     args.output.mkdir(parents=True, exist_ok=True)
@@ -129,8 +178,10 @@ def main():
                     image_size=[width, height], grid_size=81, reverse_pairs=True,
                     checkpoint=str(args.checkpoint.resolve()),
                     output_layout='image_white/frame/camera.png',
+                    resize_mode='uniform_scale_padded' if args.preserve_aspect else 'stretch_to_canvas',
+                    visibility_resolution=args.visibility_resolution,
                     source_paths={str(k): str(v) for k, v in source_paths.items()},
-                    foreground_mask='any RGB channel < 250, identical to training')
+                    foreground_mask='alpha channel when present, else any RGB channel < 250')
     if args.camera_selection is not None:
         metadata['camera_selection'] = str(args.camera_selection.resolve())
     manifest_path = args.output / 'preprocess_manifest.json'
@@ -180,24 +231,90 @@ def main():
         previous = None
         for frame in range(end):
             source_image = args.source / str(frame) / source_paths[camera_id]
-            bgr = cv2.imread(str(source_image))
-            if bgr is None or bgr.shape[:2] != (camera.height, camera.width):
+            raw = cv2.imread(str(source_image), cv2.IMREAD_UNCHANGED)
+            if raw is None or raw.shape[:2] != (camera.height, camera.width):
                 raise ValueError(f'Missing image or calibration size mismatch: {source_image}')
-            bgr = cv2.resize(bgr, (width, height), interpolation=cv2.INTER_LANCZOS4)
+            if raw.ndim == 3 and raw.shape[2] == 4:
+                # Alpha sequences store transparent pixels as black, which the
+                # white-background heuristic would read as foreground.  Composite
+                # them onto white and carry the alpha along as the foreground.
+                alpha_native = raw[:, :, 3]
+                bgr_native = composite_over_white(raw[:, :, :3], alpha_native)
+            else:
+                alpha_native = None
+                bgr_native = raw if raw.ndim == 3 else cv2.cvtColor(raw, cv2.COLOR_GRAY2BGR)
+
+            place = layout(camera.width, camera.height)
+            if place is None:
+                # The frame is stretched onto the whole canvas.  The mapping
+                # from source pixels to canvas pixels is therefore different
+                # on the two axes.
+                content_w, content_h = width, height
+                pad_x = pad_y = 0
+                map_sx = width / camera.width
+                map_sy = height / camera.height
+            else:
+                _scale, content_w, content_h, pad_x, pad_y = place
+                map_sx = content_w / camera.width
+                map_sy = content_h / camera.height
+            map_ox, map_oy = float(pad_x), float(pad_y)
+
+            # The prepared frame the training stages consume.
+            if (content_w, content_h) == (camera.width, camera.height):
+                bgr_canvas = bgr_native
+                alpha_canvas = alpha_native
+            else:
+                resized = cv2.resize(bgr_native, (content_w, content_h),
+                                     interpolation=cv2.INTER_LANCZOS4)
+                if pad_x or pad_y:
+                    canvas = np.full((height, width, 3), 255, dtype=np.uint8)
+                    canvas[pad_y:pad_y + content_h, pad_x:pad_x + content_w] = resized
+                    bgr_canvas = canvas
+                else:
+                    bgr_canvas = resized
+                if alpha_native is not None:
+                    small = cv2.resize(alpha_native, (content_w, content_h),
+                                       interpolation=cv2.INTER_LINEAR)
+                    if pad_x or pad_y:
+                        alpha_canvas = np.zeros((height, width), dtype=alpha_native.dtype)
+                        alpha_canvas[pad_y:pad_y + content_h, pad_x:pad_x + content_w] = small
+                    else:
+                        alpha_canvas = small
+                else:
+                    alpha_canvas = None
             target = dataset / str(frame) / image.name
-            if not cv2.imwrite(str(target), bgr, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
+            if not cv2.imwrite(str(target), bgr_canvas, [cv2.IMWRITE_PNG_COMPRESSION, 1]):
                 raise OSError(f'Could not write {target}')
-            current = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+
+            if args.visibility_resolution == 'native':
+                # CoTracker runs on the untouched source resolution, so the
+                # foreground mask keeps its full detail and the query points
+                # land on real pixels instead of on an upscaled canvas.  The
+                # tracks come back in source pixel coordinates, so they are
+                # mapped into the prepared canvas before they are folded into
+                # the 81x144 visibility grid.
+                proc_bgr, proc_alpha = bgr_native, alpha_native
+            else:
+                proc_bgr, proc_alpha = bgr_canvas, alpha_canvas
+                map_sx, map_sy = 1.0, 1.0
+                map_ox, map_oy = 0.0, 0.0
+
+            current = cv2.cvtColor(proc_bgr, cv2.COLOR_BGR2RGB)
             if previous is not None:
                 pair = torch.from_numpy(np.stack([current, previous])).permute(0,3,1,2)[None].float().cuda()
-                foreground = np.any(current < 250, axis=-1).astype(np.float32) * 255
+                foreground = foreground_mask(current, proc_alpha).astype(np.float32)
                 mask = torch.from_numpy(foreground)[None, None].cuda()
                 if foreground.any():
                     with torch.inference_mode():
                         tracks, visible = model(pair, grid_size=81, grid_query_frame=0,
                                                 backward_tracking=False, segm_mask=mask)
+                    track_px = tracks.cpu().numpy()
+                    if map_sx != 1.0 or map_sy != 1.0 or map_ox or map_oy:
+                        track_px = track_px.copy()
+                        track_px[..., 0] = track_px[..., 0] * map_sx + map_ox
+                        track_px[..., 1] = track_px[..., 1] * map_sy + map_oy
                     masks[frame - 1] = _mask_from_pair(
-                        tracks.cpu().numpy(), visible.cpu().numpy(),
+                        track_px, visible.cpu().numpy(),
                         mask_height=81, mask_width=144,
                         scale_x=width/144, scale_y=height/81)
                 else:

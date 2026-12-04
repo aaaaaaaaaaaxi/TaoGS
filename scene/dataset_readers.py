@@ -16,6 +16,7 @@ from typing import NamedTuple
 from scene.colmap_loader import read_extrinsics_text, read_intrinsics_text, qvec2rotmat, \
     read_extrinsics_binary, read_intrinsics_binary, read_points3D_binary, read_points3D_text
 from utils.graphics_utils import getWorld2View2, focal2fov, fov2focal
+from utils.image_utils import composite_over_white, foreground_mask, split_alpha
 import numpy as np
 import json
 from pathlib import Path
@@ -232,14 +233,23 @@ def readCamerasFromTransforms(path, transformsfile, white_background, extension=
             image_path = os.path.join(path, cam_name)
         image_name = Path(image_path).stem
 
+        alpha_image = None
         if no_image:
             image = None
         else:
             image = Image.open(image_path)
-            image = np.array(image)
-
-            norm_data = image / 255.0
-            image = Image.fromarray(np.array(norm_data * 255.0, dtype=np.byte), "RGB")
+            array = np.array(image)
+            rgb, alpha = split_alpha(array)
+            if alpha is not None:
+                # Sequences delivered with an alpha channel store transparent
+                # pixels as black, which the white-background heuristic would
+                # read as foreground.  Composite them onto white and keep the
+                # alpha as the authoritative foreground mask.
+                image = Image.fromarray(composite_over_white(rgb, alpha), "RGB")
+                alpha_image = Image.fromarray(alpha, "L")
+            else:
+                norm_data = array / 255.0
+                image = Image.fromarray(np.array(norm_data * 255.0, dtype=np.byte), "RGB")
 
         fx = frame["fl_x"]
         fy = frame["fl_y"]
@@ -258,9 +268,16 @@ def readCamerasFromTransforms(path, transformsfile, white_background, extension=
                 fx *= target_w / original_w
                 fy *= target_h / original_h
                 image = image.resize((target_w, target_h), Image.LANCZOS)
+                if alpha_image is not None:
+                    # BILINEAR keeps the soft matte edge without the ringing
+                    # LANCZOS introduces around hard alpha boundaries.
+                    alpha_image = alpha_image.resize((target_w, target_h), Image.BILINEAR)
             FovY = focal2fov(fy, image.size[1])
             FovX = focal2fov(fx, image.size[0])
-            mask = np.any(np.array(image) < 250, axis=-1).astype(np.uint8) * 255
+            if alpha_image is not None:
+                mask = (np.array(alpha_image) > 0).astype(np.uint8) * 255
+            else:
+                mask = foreground_mask(np.array(image))
             cam_infos[idx] = CameraInfo(uid=idx, R=R, T=T, FovY=FovY, FovX=FovX, image=image,
                                         image_path=image_path, image_name=image_name, width=image.size[0], height=image.size[1], mask=mask)
 
