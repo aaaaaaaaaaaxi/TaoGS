@@ -97,8 +97,10 @@ CUDA_VISIBLE_DEVICES=0 python train.py \
 ```
 
 Defaults train motion followed by appearance, using EDGS initialization and
-FPS to 20,000 motion points. Candidate filtering follows the paper. Choose a
-new output directory for each run.
+FPS to a point budget that scales with the canvas of the prepared dataset: the
+20,000 motion points of the reference 1920x1080 canvas are scaled by the
+subject area, so a 2048x1500 canvas gets 38,569 of them. Candidate filtering
+follows the paper. Choose a new output directory for each run.
 
 ### Core Parameters
 
@@ -108,7 +110,8 @@ new output directory for each run.
 | `--frame_st / --frame_ed` | `0 / 500` | Start inclusive, end exclusive. |
 | `--iterations` | `30000` | First-frame iterations per stage. |
 | `--motion_rest_iters / --appearance_rest_iters` | `6000 / 10000` | Subsequent-frame iterations. |
-| `--edgs_fps_target_points` | `20000` | Motion points after initialization. |
+| `--edgs_fps_target_points` | auto | Motion points after initialization. `auto` scales the 20,000-point budget of the reference 1920x1080 canvas with the content box of the prepared dataset; `0` keeps every raw EDGS point. |
+| `--densify_target_points` | auto | Point count the motion stage converges to. `auto` uses the same scaled budget, so a bigger canvas gets the points it needs to cover the same subject area. |
 | `--densify_min_opacity` | `0.2` | First-frame opacity pruning threshold; preserves the point target. |
 | `--motion_folder` | `<run>/motion/track` | Motion results for appearance-only training. |
 | `-r` | `1` | Image downsampling factor. |

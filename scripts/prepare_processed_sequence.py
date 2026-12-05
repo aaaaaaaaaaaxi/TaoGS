@@ -21,6 +21,7 @@ from cotracker_infer import _load_model
 from aggregate_flow_masks import _mask_from_pair
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from utils.image_utils import composite_over_white, foreground_mask
+from utils.point_budget import REFERENCE_CANVAS, content_box
 from utils.sequence_utils import read_sequence_transforms, colmap_directory, colmap_reader
 
 
@@ -154,6 +155,7 @@ def main():
         return scale, content_w, content_h, (width - content_w) // 2, (height - content_h) // 2
 
     frames = []
+    canvas_geometry = None
     for image in images:
         camera = cameras[image.camera_id]
         if camera.model != 'PINHOLE':
@@ -168,6 +170,28 @@ def main():
             world_to_camera[:3, :3] = image.qvec2rotmat()
             world_to_camera[:3, 3] = image.tvec
         place = layout(camera.width, camera.height)
+        # The geometry of the canvas, recorded so that the training stage can
+        # scale its point budget with the subject area it has to cover.  The
+        # reference box is what the same source would occupy on the reference
+        # 1920x1080 canvas, i.e. the canvas the 20000-point default budget was
+        # measured on.
+        geometry = {
+            'canvas_size': [width, height],
+            'content_size': list(content_box((camera.width, camera.height),
+                                              (width, height), args.preserve_aspect)),
+            'content_offset': [0, 0] if place is None else [place[3], place[4]],
+            'reference_canvas_size': list(REFERENCE_CANVAS),
+            'reference_content_size': list(content_box((camera.width, camera.height),
+                                                       REFERENCE_CANVAS,
+                                                       args.preserve_aspect)),
+        }
+        if canvas_geometry is None:
+            canvas_geometry = geometry
+        elif geometry != canvas_geometry:
+            raise ValueError(
+                'All cameras must share one source resolution: camera %s needs %s, '
+                'but camera %s needs %s'
+                % (image.camera_id, geometry, images[0].camera_id, canvas_geometry))
         if place is None:
             scale_x, scale_y = width / camera.width, height / camera.height
         else:
@@ -188,6 +212,8 @@ def main():
                            fl_y=float(fy * scale_y), cx=width/2, cy=height/2,
                            transform_matrix=(np.linalg.inv(world_to_camera) @
                                              np.diag([1, -1, -1, 1])).tolist()))
+    if canvas_geometry is None:
+        raise ValueError('No camera was prepared, so the dataset has no canvas geometry')
     args.output.mkdir(parents=True, exist_ok=True)
     dataset = args.output / 'image_white'
     dataset.mkdir(exist_ok=True)
@@ -246,14 +272,24 @@ def main():
                     visibility_resolution=args.visibility_resolution,
                     source_paths={str(k): str(v) for k, v in source_paths.items()},
                     point_cloud=point_cloud_source,
+                    canvas=canvas_geometry,
                     foreground_mask='alpha channel when present, else any RGB channel < 250')
     if args.camera_selection is not None:
         metadata['camera_selection'] = str(args.camera_selection.resolve())
     manifest_path = args.output / 'preprocess_manifest.json'
-    if manifest_path.exists() and json.loads(manifest_path.read_text()) != metadata:
-        raise ValueError('Existing preprocessing metadata differs')
+    if manifest_path.exists():
+        # A manifest written by an older preparation simply carries fewer keys.
+        # Every key it does have must still agree, so a dataset prepared with a
+        # different canvas is never reused, but the new geometry keys may be
+        # added to an existing dataset.
+        stored = json.loads(manifest_path.read_text())
+        if any(metadata.get(key) != value for key, value in stored.items()):
+            raise ValueError('Existing preprocessing metadata differs')
     manifest_path.write_text(json.dumps(metadata, indent=2) + '\n')
-    (dataset / 'transforms.json').write_text(json.dumps(dict(frames=frames), indent=2) + '\n')
+    # The canvas geometry travels with the dataset, so that the training stage
+    # can scale its point budget with the subject area it has to cover.
+    (dataset / 'transforms.json').write_text(
+        json.dumps(dict(frames=frames, canvas=canvas_geometry), indent=2) + '\n')
     for frame in range(end):
         (dataset / str(frame)).mkdir(parents=True, exist_ok=True)
     visibility_root = args.output / 'camera_visibility'

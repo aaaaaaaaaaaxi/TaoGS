@@ -47,7 +47,10 @@
 #   --no-point-cloud           as described above.
 #
 # The training flags are chosen per run through the environment variables
-# below (DC_FIX, DENSIFY_TARGET_POINTS, EDGS_FPS_TARGET_POINTS).  The best
+# below (DC_FIX, DENSIFY_TARGET_POINTS, EDGS_FPS_TARGET_POINTS).  The point
+# budget needs no flag at all: both point-count knobs default to "auto", which
+# scales the 20000-point budget of the reference 1920x1080 canvas with the
+# subject area of the prepared canvas (2048x1500 -> 38569 points).  The best
 # measured configuration on this sequence is
 #
 #   CANVAS_W=2048 CANVAS_H=1500 DC_FIX=margin,floor \
@@ -162,10 +165,17 @@ fi
 # The defaults are absolute numbers and do not scale with the canvas: the
 # 2048x1500 canvas covers 1.93x more subject area than the 1920x1080
 # letterboxed content, so the same 180000 appearance Gaussians have to cover
-# 1.93x more pixels and the face comes out smeared.  Raising the target to
-# the raw EDGS count (47512 for this sequence) gives 427608 appearance
-# Gaussians, i.e. 139 per kpx instead of 58.6, which is denser than the
-# 1920 run ever was (113 per kpx).
+# 1.93x more pixels and the face comes out smeared.  Both knobs therefore
+# default to "auto": the 20000-point budget of the reference 1920x1080 canvas,
+# scaled by the subject area of the prepared canvas.  The 2048x1500 canvas
+# gets 38569 motion points (and 347121 appearance points), the 1920x1080 one
+# keeps 20000, and both end up at the 12.6 points per kpx that the 1920 run
+# always had.
+#
+# DENSIFY_TARGET_POINTS / EDGS_FPS_TARGET_POINTS below override that.  The
+# densest configuration measured on this sequence is the raw EDGS count of
+# 47512, which gives 427608 appearance points (139 per kpx, denser than the
+# 1920 run ever was) at a full-frame PSNR of 33.55.
 EDGS_FPS_TARGET_POINTS="${EDGS_FPS_TARGET_POINTS:-}"
 if [[ -n "$EDGS_FPS_TARGET_POINTS" ]]; then
   EXTRA_TRAIN_ARGS+=(--edgs_fps_target_points "$EDGS_FPS_TARGET_POINTS")

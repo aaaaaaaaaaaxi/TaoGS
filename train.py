@@ -32,6 +32,12 @@ from rich.console import Console
 
 from utils.topo_utils import TopoHandler
 from utils.corr_init import init_gaussians_with_corr
+from utils.point_budget import (
+    AUTO_TARGET_POINTS,
+    BASE_TARGET_POINTS,
+    read_canvas_geometry,
+    scaled_target_points,
+)
 CONSOLE = Console(width=120)
 
 
@@ -200,6 +206,62 @@ def fps_downsample_gaussian_data(data, target_points):
     return sampled, indices
 
 
+def resolve_auto_point_budget(args):
+    """Scale the automatic point budget with the canvas of the dataset.
+
+    ``--densify_target_points`` and ``--edgs_fps_target_points`` accept the
+    AUTO sentinel, which means "the base budget of the reference 1920x1080
+    canvas, scaled to the content box the dataset was prepared with".  The
+    budget buys pixels, not points: the 2048x1500 canvas shows 1.93x more
+    subject area than the letterboxed 1920x1080 one, and the same 20000
+    Gaussians smear the face on it.
+
+    An explicit number is never touched, so an existing command line keeps
+    its behaviour.  A dataset that carries no canvas geometry (one prepared
+    before this key existed, or a plain COLMAP scene) falls back to the base
+    budget of the reference canvas.
+    """
+    requested_densify = int(args.densify_target_points)
+    requested_fps = int(args.edgs_fps_target_points)
+    automatic = (requested_densify == AUTO_TARGET_POINTS
+                 or requested_fps == AUTO_TARGET_POINTS)
+    budget = {"mode": "explicit", "base_points": BASE_TARGET_POINTS,
+              "densify_target_points": requested_densify,
+              "edgs_fps_target_points": requested_fps}
+    if automatic:
+        source_path = os.path.abspath(getattr(args, "source_path", "") or "")
+        geometry = read_canvas_geometry(source_path)
+        if geometry is None:
+            CONSOLE.log(
+                "[point budget] the dataset carries no canvas geometry, so the base "
+                "budget of %d points is used" % BASE_TARGET_POINTS)
+            if requested_densify == AUTO_TARGET_POINTS:
+                args.densify_target_points = BASE_TARGET_POINTS
+            if requested_fps == AUTO_TARGET_POINTS:
+                args.edgs_fps_target_points = BASE_TARGET_POINTS
+            budget = {"mode": "base", "base_points": BASE_TARGET_POINTS,
+                      "densify_target_points": int(args.densify_target_points),
+                      "edgs_fps_target_points": int(args.edgs_fps_target_points)}
+        else:
+            content = geometry["content_size"]
+            reference = geometry["reference_content_size"]
+            if requested_densify == AUTO_TARGET_POINTS:
+                args.densify_target_points = scaled_target_points(
+                    BASE_TARGET_POINTS, content, reference)
+            if requested_fps == AUTO_TARGET_POINTS:
+                args.edgs_fps_target_points = scaled_target_points(
+                    BASE_TARGET_POINTS, content, reference)
+            budget = {"mode": "auto", "base_points": BASE_TARGET_POINTS,
+                      "content_size": content, "reference_content_size": reference,
+                      "densify_target_points": int(args.densify_target_points),
+                      "edgs_fps_target_points": int(args.edgs_fps_target_points)}
+            CONSOLE.log(
+                "[point budget] content %s of canvas %s, reference content %s: "
+                "%d motion points" % (content, geometry.get("canvas_size"), reference,
+                                      int(args.densify_target_points)))
+    args.point_budget = budget
+
+
 def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterations,
               debug_from, is_start_frame, tp, frame_idx = 1, ply_path = None, args = None):
 
@@ -233,6 +295,7 @@ def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterat
         "edgs_init_matches_per_ref": args.edgs_init_matches_per_ref,
         "densify": True,
         "densify_target_points": target_points,
+        "point_budget": getattr(args, "point_budget", None),
         "densify_target_tolerance": target_tolerance,
         "densify_target_range": [target_lower, target_upper],
         "densify_min_opacity": float(args.densify_min_opacity),
@@ -340,6 +403,16 @@ def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterat
         )
 
         fps_target = int(args.edgs_fps_target_points)
+        if (fps_target > raw_count
+                and (getattr(args, "point_budget", None) or {}).get("mode") == "auto"):
+            # The automatic budget asks for more points than EDGS produced.
+            # Points cannot be invented here, so the raw seeds are kept
+            # instead of failing the run.
+            CONSOLE.log(
+                "[point budget] the automatic budget of %d points exceeds the %d raw "
+                "EDGS points; keeping all of them" % (fps_target, raw_count)
+            )
+            fps_target = 0
         fps_indices = np.arange(raw_count, dtype=np.int64)
         if fps_target > 0:
             CONSOLE.log(
@@ -915,8 +988,10 @@ if __name__ == "__main__":
     parser.add_argument(
         "--edgs_fps_target_points",
         type=int,
-        default=20000,
-        help="FPS-sample first-frame EDGS output to this count; 0 keeps all points",
+        default=AUTO_TARGET_POINTS,
+        help="FPS-sample first-frame EDGS output to this count; 0 keeps all points. "
+             "The default (-1) scales the 20000-point budget of the reference "
+             "1920x1080 canvas with the content box of the prepared dataset.",
     )
     parser.add_argument(
         "--edgs_init_matches_per_ref",
@@ -924,7 +999,15 @@ if __name__ == "__main__":
         default=16000,
         help="first-frame-only EDGS correspondence budget (topology default is unchanged)",
     )
-    parser.add_argument("--densify_target_points", type=int, default=20000)
+    parser.add_argument(
+        "--densify_target_points",
+        type=int,
+        default=AUTO_TARGET_POINTS,
+        help="point count the motion stage converges to.  The default (-1) scales "
+             "the 20000-point budget of the reference 1920x1080 canvas with the "
+             "content box of the prepared dataset, so a bigger canvas gets the "
+             "points it needs to cover the same subject area.",
+    )
     parser.add_argument("--densify_target_tolerance", type=float, default=0.0)
     parser.add_argument("--densify_min_opacity", type=float, default=0.2)
     parser.add_argument(
@@ -1006,6 +1089,7 @@ if __name__ == "__main__":
     args = parser.parse_args(sys.argv[1:])
     if not 0.0 <= args.motion_locked_grad_scale <= 1.0:
         parser.error("--motion_locked_grad_scale must be finite and in [0,1]")
+    resolve_auto_point_budget(args)
     args.save_iterations.append(args.iterations)
     requested_model_path = args.model_path
     run_root = resolve_run_root(
