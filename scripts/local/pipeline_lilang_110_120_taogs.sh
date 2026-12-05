@@ -67,13 +67,29 @@
 # Every stage is resumable: the preprocessing caches one .npy per camera, and
 # the two training stages are driven separately so each can pick up from its
 # own last checkpoint via --skip_frame.
+#
+# The frame range comes from the environment, so one script serves every batch
+# of this sequence.  The range is LEFT-CLOSED and RIGHT-OPEN on the SOURCE
+# frames: FRAME_ST=110 FRAME_ED=210 trains on the source frames 110..209.
+#
+#   FRAME_ST / FRAME_ED   source frame range, right-open (default 110 / 120)
+#   WORK_NAME             output directory under output/ (default lilang_110_120_taogs)
+#   CANVAS_W / CANVAS_H   the prepared canvas (default 1920x1080)
+#   DC_FIX                margin,floor,all or off (default off)
+#   EDGS_FPS_TARGET_POINTS / DENSIFY_TARGET_POINTS
+#                         point budget; empty means the automatic budget that
+#                         scales with the canvas
+#
+# A 100-frame batch needs about 16 hours on one A800 (67 min of
+# preprocessing, 5 h of motion, 9 h of appearance, 2 h of rendering), so the
+# time limit below is sized for it.  Pass --time at submit time to shorten it.
 #SBATCH --job-name=lilg_taogs110
 #SBATCH --partition=emergency_gpu
 #SBATCH --gres=gpu:a800:1
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=8
-#SBATCH --time=06:00:00
+#SBATCH --time=24:00:00
 #SBATCH --output=/hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_110_120_taogs/logs/pipeline_%j.log
 
 set -eo pipefail
@@ -100,11 +116,15 @@ WORK="$REPO/output/$WORK_NAME"
 PREPARED="$WORK/prepared"
 RUN="$WORK/run"
 RENDER="$WORK/render"
-VIEW="$WORK/taogs_seq_110_120"
 SOURCE="/hpc2hdd/home/ntang745/workspace/HiFiHuman/huangmeixi/Video_20260728_344_lilang_new"
-FRAME_ST=110
-FRAME_ED=120
+FRAME_ST="${FRAME_ST:-110}"
+FRAME_ED="${FRAME_ED:-120}"
 FRAMES=$((FRAME_ED - FRAME_ST))
+if [[ "$FRAMES" -lt 2 ]]; then
+  echo "ERROR: the frame range [$FRAME_ST,$FRAME_ED) needs at least two frames" >&2
+  exit 1
+fi
+VIEW="$WORK/taogs_seq_${FRAME_ST}_${FRAME_ED}"
 CAMERAS=32
 # The prepared canvas.  1920x1080 is the TaoGS default; 2048x1500 is exactly
 # half of the 4096x3000 source, so --preserve-aspect needs no padding at all
@@ -233,12 +253,12 @@ last_ckt() {
 
 echo "=== $(date) job=$SLURM_JOB_ID node=$(hostname) ==="
 nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv
-echo "source=$SOURCE frames=[$FRAME_ST,$FRAME_ED) cameras=$CAMERAS"
+echo "source=$SOURCE frames=[$FRAME_ST,$FRAME_ED) cameras=$CAMERAS canvas=${CANVAS_W}x${CANVAS_H} work=$WORK_NAME"
 
 # ------------------------------------------------------- 0. the source view
-# The loader addresses frames relative to the source root, so map the ten
-# source frames onto 0..9.  points3d.ply is NOT linked: this run must not use
-# the DualGS seed cloud.
+# The loader addresses frames relative to the source root, so map the source
+# frames of the range onto 0..FRAMES-1.  points3d.ply is NOT linked: this run
+# must not use the DualGS seed cloud.
 echo "=== [0/4] 准备源视图 (无 points3d.ply) ==="
 rm -rf "$VIEW"
 mkdir -p "$VIEW"
