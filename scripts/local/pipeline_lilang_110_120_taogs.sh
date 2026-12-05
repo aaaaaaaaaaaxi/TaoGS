@@ -78,7 +78,12 @@ if [[ -z "$REPO" ]]; then
   exit 1
 fi
 REPO="$(cd "$REPO" && pwd)"
-WORK="$REPO/output/lilang_110_120_taogs"
+# The work directory can be overridden so that a second run with different
+# code does not overwrite the checkpoints of an earlier one.  The log path of
+# the #SBATCH --output line stays the default; pass --output at submit time
+# to put the log somewhere else.
+WORK_NAME="${WORK_NAME:-lilang_110_120_taogs}"
+WORK="$REPO/output/$WORK_NAME"
 PREPARED="$WORK/prepared"
 RUN="$WORK/run"
 RENDER="$WORK/render"
@@ -88,6 +93,11 @@ FRAME_ST=110
 FRAME_ED=120
 FRAMES=$((FRAME_ED - FRAME_ST))
 CAMERAS=32
+# The prepared canvas.  1920x1080 is the TaoGS default; 2048x1500 is exactly
+# half of the 4096x3000 source, so --preserve-aspect needs no padding at all
+# and the 4:3 geometry survives end to end.
+CANVAS_W="${CANVAS_W:-1920}"
+CANVAS_H="${CANVAS_H:-1080}"
 # The two frontal cameras of the rig: 03 is the close-up of the face, 29 the
 # full body.  Both are used for the preview videos.
 FRONT_CAMS=(03 29)
@@ -159,6 +169,8 @@ python scripts/prepare_processed_sequence.py \
   --frame-ed "$FRAMES" \
   --no-point-cloud \
   --preserve-aspect \
+  --canvas-width "$CANVAS_W" \
+  --canvas-height "$CANVAS_H" \
   --visibility-resolution native \
   --cotracker-root "$REPO/third_party/co-tracker" \
   --checkpoint "$REPO/third_party/co-tracker/checkpoints/scaled_offline.pth"

@@ -74,9 +74,17 @@ def main():
                              'not needed.  The dataset is then marked with a '
                              '"no_point_cloud" marker so the loader never falls back '
                              'to a random or a foreign seed cloud.')
+    parser.add_argument('--canvas-width', type=int, default=1920,
+                        help='Width of the prepared canvas.  With --preserve-aspect '
+                             'the source is scaled uniformly into this canvas and the '
+                             'leftover is padded with white, so a canvas with the aspect '
+                             'ratio of the source needs no padding at all: the lilang '
+                             'source is 4096x3000, so 2048x1500 is exactly half of it.')
+    parser.add_argument('--canvas-height', type=int, default=1080,
+                        help='Height of the prepared canvas (see --canvas-width).')
     parser.add_argument('--visibility-resolution', choices=['canvas', 'native'], default='canvas',
                         help='Resolution CoTracker runs at.  "canvas" uses the prepared '
-                             '1920x1080 frames (the default).  "native" feeds the '
+                             'frames (the default).  "native" feeds the '
                              'untouched source frames, so the foreground mask keeps full '
                              'detail and the query points land on real pixels; the '
                              'visibility grid stays 81x144 and is mapped back into the '
@@ -126,7 +134,9 @@ def main():
         if not set(selected_ids).issubset(available_ids):
             raise ValueError(f'Selected cameras missing calibration: {set(selected_ids) - available_ids}')
         images = [image for image in images if int(Path(image.name).stem) in set(selected_ids)]
-    width, height = 1920, 1080
+    if args.canvas_width < 16 or args.canvas_height < 16:
+        raise ValueError('The canvas must be at least 16x16 pixels')
+    width, height = args.canvas_width, args.canvas_height
 
     def layout(source_w, source_h):
         """Return (scale, content_w, content_h, pad_x, pad_y) for one camera.

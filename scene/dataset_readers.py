@@ -263,8 +263,17 @@ def readCamerasFromTransforms(path, transformsfile, white_background, extension=
         else:
             if stage == 1:
                 original_w, original_h = image.size
-                target_w = min([3840, 1920, 960], key=lambda width: abs(width - original_w))
-                target_h = {3840: 2160, 1920: 1080, 960: 540}[target_w]
+                # Snap to one of the standard training widths, but keep the
+                # aspect ratio of the frame: a 4:3 dataset must not be squashed
+                # into 16:9, because that makes fl_x and fl_y differ and
+                # distorts every track and correspondence.  A frame that is
+                # not 16:9 keeps the resolution it was prepared with, so the
+                # prepared canvas is exactly what the training sees.
+                candidates = [3840, 1920, 960]
+                if abs(original_w * 9 - original_h * 16) > max(1, original_w * 9 // 100):
+                    candidates.append(original_w)
+                target_w = min(candidates, key=lambda width: abs(width - original_w))
+                target_h = int(round(original_h * target_w / original_w))
                 fx *= target_w / original_w
                 fy *= target_h / original_h
                 image = image.resize((target_w, target_h), Image.LANCZOS)
