@@ -332,22 +332,34 @@ def readNerfSyntheticInfo(path, white_background, eval, extension=".png", load_f
             pcd = BasicPointCloud(points=xyz, colors=rgb / 255.0, normals=np.zeros_like(xyz))
             return SceneInfo(pcd, train_cam_infos, test_cam_infos, nerf_normalization, None, masks)
 
-        if not os.path.exists(ply_path):
-            # Since this data set has no colmap data, we start with random points
-            num_pts = 100_000
-            print(f"Generating random point cloud ({num_pts})...")
-
-            # We create random points inside the bounds of the synthetic Blender scenes
-            xyz = np.random.random((num_pts, 3)) * 2.6 - 1.3
-            shs = np.random.random((num_pts, 3)) / 255.0
-            pcd = BasicPointCloud(points=xyz, colors=SH2RGB(shs), normals=np.zeros((num_pts, 3)))
-
-            storePly(ply_path, xyz, SH2RGB(shs) * 255)
-        try:
-            print('fetch')
-            pcd = fetchPly(ply_path)
-        except:
+        if (not os.path.exists(ply_path)
+                and os.path.exists(os.path.join(path, "no_point_cloud"))):
+            # The prepared dataset deliberately carries no seed cloud: TaoGS
+            # initializes the first motion frame from EDGS correspondences and
+            # every later frame from the previous frame's checkpoint.  Do not
+            # synthesise random points and do not write into the dataset
+            # either; the caller has to initialize the Gaussians itself.
+            print("No point cloud in this dataset (no_point_cloud marker); "
+                  "the Gaussians are initialized by the caller.")
             pcd = None
+            ply_path = None
+        else:
+            if not os.path.exists(ply_path):
+                # Since this data set has no colmap data, we start with random points
+                num_pts = 100_000
+                print(f"Generating random point cloud ({num_pts})...")
+
+                # We create random points inside the bounds of the synthetic Blender scenes
+                xyz = np.random.random((num_pts, 3)) * 2.6 - 1.3
+                shs = np.random.random((num_pts, 3)) / 255.0
+                pcd = BasicPointCloud(points=xyz, colors=SH2RGB(shs), normals=np.zeros((num_pts, 3)))
+
+                storePly(ply_path, xyz, SH2RGB(shs) * 255)
+            try:
+                print('fetch')
+                pcd = fetchPly(ply_path)
+            except:
+                pcd = None
     else:
         pcd = None
         ply_path = None

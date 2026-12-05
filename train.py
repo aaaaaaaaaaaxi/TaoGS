@@ -655,7 +655,14 @@ def training_appearance(dataset, opt, pipe, lossp, testing_iterations, debug_fro
         return 
 
 
-    scene = Scene(dataset, appearance_gaussian, dynamic = True, load_frame_id = frame_idx, ply_path = ply_path, cpc_path = cpc_path, parallel_load=parallel_load, stage = 2)
+    # The first appearance frame is initialized from the motion stage's EDGS
+    # checkpoint right below (the model is emptied and re-densified), so it needs
+    # no point cloud at all.  Every later frame warm-starts from the previous
+    # appearance checkpoint in cpc/, which is a TaoGS artefact.  Neither case may
+    # fall back to a dataset seed cloud: that would be the DualGS/COLMAP
+    # points3d.ply, which this run must not use.
+    scene = Scene(dataset, appearance_gaussian, dynamic = True, load_frame_id = frame_idx, ply_path = ply_path, cpc_path = cpc_path, parallel_load=parallel_load, stage = 2,
+                  load_point_cloud=not is_start_frame)
 
     if is_start_frame == False and rest_iters:
             opt.position_lr_max_steps = rest_iters

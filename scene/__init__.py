@@ -91,11 +91,31 @@ class Scene:
 
             except:
                 CONSOLE.log("Could not load dynamic point cloud, creating from scratch")
-                self.gaussians_canonical.create_from_pcd(scene_info.point_cloud, self.cameras_extent)
+                self._create_from_scene_cloud(scene_info, load_frame_id)
         elif load_point_cloud:
-            self.gaussians_canonical.create_from_pcd(scene_info.point_cloud, self.cameras_extent)
+            self._create_from_scene_cloud(scene_info, load_frame_id)
         else:
             CONSOLE.log("Skipping point-cloud initialization; caller will initialize Gaussian attributes")
+
+    def _create_from_scene_cloud(self, scene_info, load_frame_id):
+        """Seed the Gaussians from the dataset cloud, if the dataset has one.
+
+        A dataset prepared with --no-point-cloud carries no cloud at all, and
+        there is no foreign cloud to fall back to: the warm-start checkpoint of
+        this frame is missing.  Failing loudly is the only honest option,
+        because a silent fallback would seed the run from random points or from
+        another pipeline's cloud.
+        """
+        if scene_info.point_cloud is None:
+            raise RuntimeError(
+                "No point cloud available for frame %s: the warm-start checkpoint "
+                "%s/point_cloud_%s.ply is missing and the dataset carries no seed "
+                "cloud (no_point_cloud marker). Restore the checkpoint or prepare "
+                "the dataset with a point cloud; TaoGS does not fall back to random "
+                "or foreign points."
+                % (load_frame_id, self.cpc_path, load_frame_id)
+            )
+        self.gaussians_canonical.create_from_pcd(scene_info.point_cloud, self.cameras_extent)
 
 
     def save(self, iteration):

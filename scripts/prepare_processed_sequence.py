@@ -66,6 +66,14 @@ def main():
                              'output size.  A 4:3 source (4096x3000) would otherwise be '
                              'squashed into 16:9, which makes fl_x and fl_y differ and '
                              'distorts every track and correspondence computed on it.')
+    parser.add_argument('--no-point-cloud', action='store_true',
+                        help='Do not put a seed point cloud into the prepared dataset. '
+                             'TaoGS initializes the first motion frame from EDGS '
+                             'correspondences and every later frame from the previous '
+                             'frame\'s checkpoint, so the COLMAP/DualGS points3d.ply is '
+                             'not needed.  The dataset is then marked with a '
+                             '"no_point_cloud" marker so the loader never falls back '
+                             'to a random or a foreign seed cloud.')
     parser.add_argument('--visibility-resolution', choices=['canvas', 'native'], default='canvas',
                         help='Resolution CoTracker runs at.  "canvas" uses the prepared '
                              '1920x1080 frames (the default).  "native" feeds the '
@@ -173,25 +181,23 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
     dataset = args.output / 'image_white'
     dataset.mkdir(exist_ok=True)
-    metadata = dict(source=str(args.source.resolve()), frame_interval=[0, end],
-                    camera_ids=[int(Path(im.name).stem) for im in images],
-                    image_size=[width, height], grid_size=81, reverse_pairs=True,
-                    checkpoint=str(args.checkpoint.resolve()),
-                    output_layout='image_white/frame/camera.png',
-                    resize_mode='uniform_scale_padded' if args.preserve_aspect else 'stretch_to_canvas',
-                    visibility_resolution=args.visibility_resolution,
-                    source_paths={str(k): str(v) for k, v in source_paths.items()},
-                    foreground_mask='alpha channel when present, else any RGB channel < 250')
-    if args.camera_selection is not None:
-        metadata['camera_selection'] = str(args.camera_selection.resolve())
-    manifest_path = args.output / 'preprocess_manifest.json'
-    if manifest_path.exists() and json.loads(manifest_path.read_text()) != metadata:
-        raise ValueError('Existing preprocessing metadata differs')
-    manifest_path.write_text(json.dumps(metadata, indent=2) + '\n')
-    (dataset / 'transforms.json').write_text(json.dumps(dict(frames=frames), indent=2) + '\n')
-    # Supply the actual calibration cloud, avoiding random fallback/source writes.
-    if (args.source / 'points3d.ply').exists():
+
+    # ------------------------------------------------------------------ cloud
+    # Supply the actual calibration cloud, avoiding random fallback/source
+    # writes.  A DualGS-style sequence ships a pre-baked points3d.ply, which is
+    # the COLMAP sparse cloud of the DualGS run.  TaoGS does not use it: the
+    # first motion frame is initialized from EDGS correspondences and every
+    # later frame starts from the previous frame's checkpoint.  --no-point-cloud
+    # therefore keeps that foreign seed cloud out of the prepared dataset, and
+    # the marker tells the loader that no cloud is expected at all.
+    point_cloud_source = 'none'
+    marker = dataset / 'no_point_cloud'
+    if args.no_point_cloud:
+        print('No point cloud requested (--no-point-cloud): the dataset is seeded '
+              'by EDGS, not by a DualGS/COLMAP cloud.', flush=True)
+    elif (args.source / 'points3d.ply').exists():
         shutil.copy2(args.source / 'points3d.ply', dataset / 'points3d.ply')
+        point_cloud_source = 'copied'
     elif not (args.source / 'transforms.json').exists():
         colmap = colmap_reader()
         sparse = colmap_directory(args.source)
@@ -207,8 +213,37 @@ def main():
         for index, name in enumerate(('red', 'green', 'blue')):
             cloud[name] = rgb[:, index]
         PlyData([PlyElement.describe(cloud, 'vertex')]).write(str(dataset / 'points3d.ply'))
+        point_cloud_source = 'converted'
     else:
-        raise FileNotFoundError(args.source / 'points3d.ply')
+        print('The source has no points3d.ply and no COLMAP sparse model: '
+              'continuing without a seed cloud (EDGS initializes the Gaussians).',
+              flush=True)
+    if point_cloud_source == 'none':
+        marker.write_text(
+            'This dataset intentionally carries no seed point cloud.\n'
+            'TaoGS initializes the first motion frame from EDGS correspondences\n'
+            'and every later frame from the previous frame checkpoint, so the\n'
+            'loader must not fall back to random points or to a DualGS cloud.\n')
+    elif marker.exists():
+        marker.unlink()
+
+    metadata = dict(source=str(args.source.resolve()), frame_interval=[0, end],
+                    camera_ids=[int(Path(im.name).stem) for im in images],
+                    image_size=[width, height], grid_size=81, reverse_pairs=True,
+                    checkpoint=str(args.checkpoint.resolve()),
+                    output_layout='image_white/frame/camera.png',
+                    resize_mode='uniform_scale_padded' if args.preserve_aspect else 'stretch_to_canvas',
+                    visibility_resolution=args.visibility_resolution,
+                    source_paths={str(k): str(v) for k, v in source_paths.items()},
+                    point_cloud=point_cloud_source,
+                    foreground_mask='alpha channel when present, else any RGB channel < 250')
+    if args.camera_selection is not None:
+        metadata['camera_selection'] = str(args.camera_selection.resolve())
+    manifest_path = args.output / 'preprocess_manifest.json'
+    if manifest_path.exists() and json.loads(manifest_path.read_text()) != metadata:
+        raise ValueError('Existing preprocessing metadata differs')
+    manifest_path.write_text(json.dumps(metadata, indent=2) + '\n')
+    (dataset / 'transforms.json').write_text(json.dumps(dict(frames=frames), indent=2) + '\n')
     for frame in range(end):
         (dataset / str(frame)).mkdir(parents=True, exist_ok=True)
     visibility_root = args.output / 'camera_visibility'
