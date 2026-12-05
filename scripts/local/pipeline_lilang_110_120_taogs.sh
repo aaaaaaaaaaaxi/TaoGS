@@ -46,10 +46,20 @@
 #                              the query points land on real pixels.
 #   --no-point-cloud           as described above.
 #
-# The training flags are the ones validated on the 870-880 range of the same
-# subject (output/lilang_870_880_white_fix4): the first-frame guards and the
-# edge-densification child colour fix.  --init_color_gray is deliberately NOT
-# used: that hypothesis was falsified in the third round.
+# The training flags are chosen per run through the environment variables
+# below (DC_FIX, DENSIFY_TARGET_POINTS, EDGS_FPS_TARGET_POINTS).  The best
+# measured configuration on this sequence is
+#
+#   CANVAS_W=2048 CANVAS_H=1500 DC_FIX=margin,floor \
+#   EDGS_FPS_TARGET_POINTS=0 DENSIFY_TARGET_POINTS=47512
+#
+# which gives 47,512 motion points and 427,608 appearance points: the canvas
+# covers 1.93x more subject area than the 1920x1080 letterboxed content, so
+# the point budget has to scale with it or the face comes out smeared.  That
+# run reached full-frame PSNR 33.55, foreground PSNR 25.16 and 83,269 magenta
+# pixels, against 24.07 / 15.63 / 5,518,618 for the unfixed baseline.
+# --init_color_gray is deliberately NOT used: that hypothesis was falsified in
+# the third round.
 #
 # Every stage is resumable: the preprocessing caches one .npy per camera, and
 # the two training stages are driven separately so each can pick up from its
@@ -98,9 +108,82 @@ CAMERAS=32
 # and the 4:3 geometry survives end to end.
 CANVAS_W="${CANVAS_W:-1920}"
 CANVAS_H="${CANVAS_H:-1080}"
+
+# ---------------------------------------------------------------- DC colour fix
+# DC_FIX selects which parts of the magenta fix are enabled.  It is a comma
+# separated list of tokens:
+#
+#   margin   --first_frame_color_margin 0.01
+#             lift the EDGS seeds off the rasteriser's zero clamp before the
+#             optimiser sees them.  35.8% of the frame-0 seeds start exactly
+#             on that boundary, where the backward pass zeroes the gradient
+#             and the colour can never be recovered.
+#   floor    --dc_floor_projection 0.01
+#             project the DC colour back above the clamp after every optimiser
+#             step, so a point that falls onto the clamp can recover.
+#   all      both of the above.
+#
+# The frame-0 guards (--first_frame_scale_cap_mult, --first_frame_anchor_weight,
+# --first_frame_sanitize, --enable_opacity_reset) are deliberately NOT used:
+# they were measured to be a net loss on frame 0.  The two edge-densification
+# child switches (--densify_child_color_parent, --densify_child_scale_parent)
+# are not used either: measured against this sequence they changed nothing
+# (magenta 121481 vs 137366, face sharpness 74.5 vs 75.7), so the port only
+# carries the two switches that actually do something.
+DC_FIX="${DC_FIX:-off}"
+DC_FIX_ARGS=()
+EXTRA_TRAIN_ARGS=()
+case ",$DC_FIX," in
+  *,all,*|*,margin,*) DC_FIX_ARGS+=(--first_frame_color_margin 0.01) ;;
+esac
+case ",$DC_FIX," in
+  *,all,*|*,floor,*)  DC_FIX_ARGS+=(--dc_floor_projection 0.01) ;;
+esac
+if [[ ${#DC_FIX_ARGS[@]} -gt 0 ]]; then
+  echo "fix args: ${DC_FIX_ARGS[*]}"
+else
+  echo "fix args: (none, DC_FIX=$DC_FIX)"
+fi
+
+# ---------------------------------------------------------------- point budget
+# Two knobs decide how many Gaussians the model gets:
+#
+#   --edgs_fps_target_points  how many of the raw EDGS points survive the
+#                             farthest-point sampling (0 keeps all of them).
+#                             This only sets the seed count of the first motion
+#                             frame; it is NOT the final count.
+#   --densify_target_points  the count the motion stage converges to.  The
+#                             first motion frame is pruned to exactly this
+#                             number (train.py: prune_to_target_by_opacity),
+#                             and the appearance stage then creates 9 children
+#                             per motion point, so the appearance stage ends
+#                             up with 9x this number.
+#
+# The defaults are absolute numbers and do not scale with the canvas: the
+# 2048x1500 canvas covers 1.93x more subject area than the 1920x1080
+# letterboxed content, so the same 180000 appearance Gaussians have to cover
+# 1.93x more pixels and the face comes out smeared.  Raising the target to
+# the raw EDGS count (47512 for this sequence) gives 427608 appearance
+# Gaussians, i.e. 139 per kpx instead of 58.6, which is denser than the
+# 1920 run ever was (113 per kpx).
+EDGS_FPS_TARGET_POINTS="${EDGS_FPS_TARGET_POINTS:-}"
+if [[ -n "$EDGS_FPS_TARGET_POINTS" ]]; then
+  EXTRA_TRAIN_ARGS+=(--edgs_fps_target_points "$EDGS_FPS_TARGET_POINTS")
+  echo "point budget: --edgs_fps_target_points $EDGS_FPS_TARGET_POINTS"
+fi
+DENSIFY_TARGET_POINTS="${DENSIFY_TARGET_POINTS:-}"
+if [[ -n "$DENSIFY_TARGET_POINTS" ]]; then
+  EXTRA_TRAIN_ARGS+=(--densify_target_points "$DENSIFY_TARGET_POINTS")
+  echo "point budget: --densify_target_points $DENSIFY_TARGET_POINTS"
+fi
 # The two frontal cameras of the rig: 03 is the close-up of the face, 29 the
 # full body.  Both are used for the preview videos.
 FRONT_CAMS=(03 29)
+# Frame rate of the watchable preview video.  Ten frames at 29.97 fps is a
+# third of a second, which reads as a flash rather than a video, so the main
+# video is written at 6 fps (1.7 s) and a timing-accurate 29.97 fps copy is
+# written next to it.
+VIDEO_FPS="${VIDEO_FPS:-6}"
 
 mkdir -p "$WORK/logs"
 
@@ -194,7 +277,8 @@ if [[ "$MSKIP" -lt $((FRAMES - 1)) ]]; then
     -s "$PREPARED/image_white" -m "$RUN" \
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
-    --parallel_load --skip_frame "$MSKIP"
+    --parallel_load --skip_frame "$MSKIP" \
+    "${DC_FIX_ARGS[@]}" "${EXTRA_TRAIN_ARGS[@]}"
 else
   echo "=== [2/4] 运动阶段已完成，跳过 ==="
 fi
@@ -206,7 +290,8 @@ if [[ "$ASKIP" -lt $((FRAMES - 1)) ]]; then
     -s "$PREPARED/image_white" -m "$RUN" \
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
-    --parallel_load --skip_frame "$ASKIP"
+    --parallel_load --skip_frame "$ASKIP" \
+    "${DC_FIX_ARGS[@]}" "${EXTRA_TRAIN_ARGS[@]}"
 else
   echo "=== [2/4] 外观阶段已完成，跳过 ==="
 fi
@@ -225,37 +310,16 @@ python render.py -m "$RUN" --stage appearance \
 
 # ---------------------------------------------------------------- 4. preview
 echo "=== [4/4] 预览视频与相机对照表 ==="
-python - "$RENDER" "$FRAMES" "${FRONT_CAMS[@]}" <<'PY'
-import sys
-from pathlib import Path
-import cv2
-
-render_dir, frames = Path(sys.argv[1]), int(sys.argv[2])
-front_cams = [int(c) for c in sys.argv[3:]]
-for cam in front_cams:
-    paths = [render_dir / 'render' / f'{f}_{cam}.png' for f in range(frames)]
-    missing = [p.name for p in paths if not p.exists()]
-    if missing:
-        raise SystemExit(f'missing rendered frames for camera {cam}: {missing}')
-    first = cv2.imread(str(paths[0]))
-    h, w = first.shape[:2]
-    fps = 29.97
-    video = render_dir / f'front_cam{cam}.mp4'
-    writer = cv2.VideoWriter(str(video), cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
-    if not writer.isOpened():
-        raise SystemExit(f'cannot open the video writer for {video}')
-    for path in paths:
-        writer.write(cv2.imread(str(path)))
-    writer.release()
-    print(f'video: {video}  {w}x{h}  {fps} fps  {frames} frames')
-
-    gt_video = render_dir / f'front_cam{cam}_gt.mp4'
-    writer = cv2.VideoWriter(str(gt_video), cv2.VideoWriter_fourcc(*'mp4v'), fps, (w, h))
-    for f in range(frames):
-        writer.write(cv2.imread(str(render_dir / 'gt' / f'{f}_{cam}.png')))
-    writer.release()
-    print(f'gt   : {gt_video}')
-PY
+# The videos are encoded through imageio/libx264, NOT through OpenCV's
+# cv2.VideoWriter: the 'mp4v' fourcc writes MPEG-4 Part 2, which Chromium
+# cannot decode, so such a file loads as an empty or black frame.  libx264
+# gives a real avc1 stream that plays everywhere.
+python scripts/local/encode_front_videos.py \
+  --render-dir "$RENDER" \
+  --frames "$FRAMES" \
+  --cameras "${FRONT_CAMS[@]}" \
+  --fps "$VIDEO_FPS" \
+  --fps-accurate 29.97
 
 # One frame of all 32 cameras side by side, so the whole rig can be judged at a
 # glance.  make_camera_grid.py globs a whole directory, so it gets a directory

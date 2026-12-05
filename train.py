@@ -208,6 +208,7 @@ def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterat
     rest_iters = args.motion_rest_iters
     sparse_view = args.sparse_view
     first_iter = 0
+    dc_floor_lifted = 0
     target_points = int(args.densify_target_points)
     target_tolerance = float(args.densify_target_tolerance)
     target_lower = max(1, int(np.floor(target_points * (1.0 - target_tolerance))))
@@ -377,6 +378,20 @@ def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterat
             metadata_file.write("\n")
         CONSOLE.log("Saved EDGS FPS initialization: %s (points=%d)" % (sampled_path, len(fps_indices)))
 
+    if args.first_frame_color_margin > 0:
+        # The EDGS seeds carry the colour of the source pixel.  On a saturated
+        # red garment that pixel has a green channel of exactly zero, which is
+        # exactly the value the rasteriser clamps -- and a clamped channel gets
+        # a zero gradient, so the colour is lost for good.  Lift the seeds off
+        # the boundary before the optimiser sees them.
+        lifted = gaussians_canonical.clamp_features_dc_floor(
+            args.first_frame_color_margin)
+        CONSOLE.log(
+            "First-frame colour margin %.4f: lifted %d/%d Gaussians off the clamp"
+            % (args.first_frame_color_margin, lifted,
+               gaussians_canonical.get_xyz.shape[0])
+        )
+
     gaussians_canonical.training_setup_motion(opt, frame_idx=frame_idx)
 
     if is_start_frame:
@@ -536,6 +551,24 @@ def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterat
                         grad_scale=args.motion_locked_grad_scale)
                 gaussians_canonical.optimizer.step()
                 gaussians_canonical.optimizer.zero_grad(set_to_none = True)
+                if args.dc_floor_projection > 0:
+                    # The rasteriser zeroes the gradient of a clamped channel,
+                    # so a point that falls onto the zero clamp can never get
+                    # its colour back.  Project the DC term above the clamp
+                    # after every step: the projection does not restore the
+                    # gradient, but the next forward pass sees a positive
+                    # value again, so the colour can still be recovered.
+                    lifted_now = gaussians_canonical.clamp_features_dc_floor(
+                        args.dc_floor_projection, sync=False)
+                    dc_floor_lifted = dc_floor_lifted + lifted_now
+                    if iteration % 1000 == 0:
+                        CONSOLE.log(
+                            "Motion DC floor projection (iter %d): %d Gaussians "
+                            "lifted in this step, %d so far, margin %.4f"
+                            % (iteration, int(lifted_now.item()),
+                               int(dc_floor_lifted.item()),
+                               args.dc_floor_projection)
+                        )
 
     gaussians_canonical.save_ply(os.path.join(dataset.model_path,
                                                         "ckt",
@@ -619,6 +652,7 @@ def training_appearance(dataset, opt, pipe, lossp, testing_iterations, debug_fro
     parallel_load = args.parallel_load
     rest_iters = args.appearance_rest_iters
     first_iter = 0
+    appearance_dc_floor_lifted = 0
     tb_writer = prepare_output_and_logger(dataset)
     
     appearance_gaussian = GaussianModel(dataset.sh_degree)
@@ -779,6 +813,24 @@ def training_appearance(dataset, opt, pipe, lossp, testing_iterations, debug_fro
             if iteration < opt.iterations:
                     appearance_gaussian.optimizer.step()
                     appearance_gaussian.optimizer.zero_grad(set_to_none = True)
+                    if args.dc_floor_projection > 0:
+                        # See the motion stage for the rationale: the rasteriser
+                        # zeroes the gradient of a clamped channel, so the DC
+                        # colour is projected back above the clamp after every
+                        # step and the next forward pass can recover it.
+                        lifted_now = appearance_gaussian.clamp_features_dc_floor(
+                            args.dc_floor_projection, sync=False)
+                        appearance_dc_floor_lifted = (appearance_dc_floor_lifted
+                                                      + lifted_now)
+                        if iteration % 1000 == 0:
+                            CONSOLE.log(
+                                "Appearance DC floor projection (iter %d): %d "
+                                "Gaussians lifted in this step, %d so far, "
+                                "margin %.4f"
+                                % (iteration, int(lifted_now.item()),
+                                   int(appearance_dc_floor_lifted.item()),
+                                   args.dc_floor_projection)
+                            )
 
 
     appearance_gaussian.save_ply(os.path.join(dataset.model_path,
@@ -923,6 +975,33 @@ if __name__ == "__main__":
     parser.add_argument("--adaptive_rigid", action="store_true")
     parser.add_argument("--random", action="store_true")
     parser.add_argument("--stop1000_xyz", action="store_true")
+    parser.add_argument(
+        "--first_frame_color_margin",
+        type=float,
+        default=0.0,
+        help="keep the initial DC colour of the first motion frame at least this "
+             "far above the rasteriser's zero clamp, expressed in rendered RGB "
+             "units (0.05 -> every channel starts at >= 0.05).  0 disables the "
+             "lift.  The EDGS initialisation samples the colour of the source "
+             "pixel, and on a saturated red garment that green channel is exactly "
+             "zero, i.e. exactly on the clamp boundary where the rasteriser "
+             "zeroes the gradient and the colour can never be recovered.",
+    )
+    parser.add_argument(
+        "--dc_floor_projection",
+        type=float,
+        default=0.0,
+        help="after every optimiser step, project the DC colour of every "
+             "Gaussian back above the rasteriser's zero clamp, keeping this "
+             "much headroom in rendered RGB units (0.01 -> every channel "
+             "renders at >= 0.01, i.e. 2.6/255).  0 disables the projection.  "
+             "The rasteriser zeroes the gradient of a clamped channel, so a "
+             "point that falls onto the clamp can never get its colour back.  "
+             "The projection does not restore that gradient, but the next "
+             "forward pass sees a positive value again, so the colour can "
+             "still be recovered.  Applied in the motion and in the "
+             "appearance stage, so it covers every frame.",
+    )
 
     args = parser.parse_args(sys.argv[1:])
     if not 0.0 <= args.motion_locked_grad_scale <= 1.0:

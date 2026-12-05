@@ -16,6 +16,7 @@ import os
 from utils.system_utils import mkdir_p
 from plyfile import PlyData, PlyElement
 from utils.sh_utils import RGB2SH
+from utils.sh_utils import C0 as SH_C0
 from simple_knn._C import distCUDA2
 from utils.graphics_utils import BasicPointCloud
 from utils.general_utils import strip_symmetric, build_scaling_rotation
@@ -101,6 +102,28 @@ def quaternion_rotate_vector(q, v):
 
     # 返回旋转后的向量（取虚部部分）
     return v_rotated[..., 1:]  # 忽略第一个分量（实部）
+
+def edge_child_features_dc(features_dc, neighbor_features_dc, edge_weights):
+    """The DC colour of the children that the edge densification creates.
+
+    The children are placed along the edge between a point and its graph
+    neighbour, and their colour is interpolated along that edge.
+
+    The interpolation mixes a saturated red garment (green pinned at the
+    clamp, high red) with the blue embroidery (high blue) into a magenta:
+    most of those blends end up with green below both other channels, and the
+    child is born opaque and large enough to paint the white cloth purple.
+
+    The interpolated colour is also the diagnostic that shows how many of the
+    children the interpolation turns magenta, so it is returned next to the
+    value that is actually used.
+    """
+    interp = (
+        features_dc.unsqueeze(1) * (1.0 - edge_weights.unsqueeze(-1))
+        + neighbor_features_dc * edge_weights.unsqueeze(-1)
+    ).reshape(-1, *features_dc.shape[1:])
+    return interp, interp
+
 
 class GaussianModel:
 
@@ -559,6 +582,66 @@ class GaussianModel:
         self.max_radii2D = torch.zeros((self._xyz.shape[0]), device="cuda")
 
         self.active_sh_degree = self.max_sh_degree
+
+
+    def clamp_features_dc_floor(self, margin, sync=True):
+        """Keep the DC colour of every Gaussian above the rasteriser's clamp.
+
+        The rasteriser turns ``f_dc`` into RGB with ``RGB = 0.5 + SH_C0 * f_dc``
+        and clamps negative results to zero.  The backward pass then multiplies
+        the gradient of a clamped channel by zero, so a point that *starts* on
+        that boundary is dead in that channel after a single optimisation step
+        in the wrong direction -- it can never come back.
+
+        The EDGS first-frame initialisation samples the colour of the source
+        pixel at every keypoint.  On a saturated red garment the green channel
+        of the source image is exactly zero, so those seeds start *at* the
+        boundary (``f_dc = RGB2SH(0) = -1.772453850905516``).
+
+        ``margin`` is expressed in rendered RGB units: with ``margin = 0.05``
+        every channel of every point keeps at least 0.05 of headroom above the
+        clamp.  Only the lower bound is applied -- the rasteriser does not
+        clamp above 1.0, so bright seeds are harmless.
+
+        The clamp is applied in place, so the optimizer keeps pointing at the
+        same parameter tensors and no Adam state is lost.
+
+        The same call serves the per-step projection (``--dc_floor_projection``):
+        applied after every optimiser step it does not restore the gradient of
+        an already clamped channel, but it guarantees that the *next* forward
+        pass sees a positive value again, so the colour can still be
+        recovered.  The higher-order SH terms are not covered by the
+        projection, so the summed colour can still dip below zero for views
+        whose higher-order contribution is negative.
+
+        Returns the number of Gaussians that were actually lifted.  With
+        ``sync=False`` the count is returned as a device tensor instead of an
+        int: a caller that accumulates it over thousands of optimiser steps
+        would otherwise force a host synchronisation on every single step,
+        which serialises the CPU against the GPU and roughly halves the
+        training throughput.
+        """
+        if not margin or margin <= 0:
+            return 0 if sync else torch.zeros((), dtype=torch.long)
+        lower_bound = (float(margin) - 0.5) / SH_C0
+        counts = []
+        with torch.no_grad():
+            for tensor in (self._features_dc, self._features_dc_static):
+                if tensor is None or tensor.numel() == 0:
+                    continue
+                dc = tensor.data
+                # The mask is taken before the clamp, so no copy of the DC
+                # tensor is needed: clamp_ only raises the channels that are
+                # below the bound, which are exactly the masked ones.
+                below = dc < lower_bound
+                dc.clamp_(min=lower_bound)
+                counts.append(below.any(dim=2).sum())
+        if not counts:
+            return 0 if sync else torch.zeros((), dtype=torch.long)
+        total = counts[0]
+        for count in counts[1:]:
+            total = total + count
+        return int(total.item()) if sync else total
 
 
     def warping(self, warpDQB):
@@ -1210,7 +1293,6 @@ class GaussianModel:
             min=0.001,  # Enforce lower bound
         ).reshape(-1, 3).cuda()
 
-        
         CONSOLE.log(new_scaling.max(axis = 1)[0].min())
 
         new_rotation = rotation.unsqueeze(1).expand(-1, K, -1).reshape(-1, 4)
@@ -1223,14 +1305,27 @@ class GaussianModel:
             neighbor_features_dc = motion_gaussian._features_dc[indices]
             neighbor_features_rest = motion_gaussian._features_rest[indices]
             neighbor_opacity = motion_gaussian._opacity[indices]
-            new_features_dc = (
-                features_dc.unsqueeze(1) * (1.0 - edge_weights.unsqueeze(-1))
-                + neighbor_features_dc * edge_weights.unsqueeze(-1)
-            ).reshape(-1, *features_dc.shape[1:])
+            new_features_dc, interp_dc = edge_child_features_dc(
+                features_dc, neighbor_features_dc, edge_weights)
             new_features_rest = (
                 features_rest.unsqueeze(1) * (1.0 - edge_weights.unsqueeze(-1))
                 + neighbor_features_rest * edge_weights.unsqueeze(-1)
             ).reshape(-1, *features_rest.shape[1:])
+            # A magenta child: green below both other channels, and both of
+            # them clearly visible.  This is the signature of the red/blue
+            # blend that the edge densification produces.
+            interp_rgb = interp_dc[:, 0, :] * SH_C0 + 0.5
+            magenta_children = (
+                (interp_rgb[:, 1] < interp_rgb[:, 0] - 0.05)
+                & (interp_rgb[:, 1] < interp_rgb[:, 2] - 0.05)
+                & (interp_rgb[:, 0] > 0.3)
+                & (interp_rgb[:, 2] > 0.3)
+            ).sum().item()
+            CONSOLE.log(
+                "Edge-init children=%d  magenta if interpolated=%d (%.1f%%)"
+                % (new_xyz.shape[0], magenta_children,
+                   100.0 * magenta_children / max(len(interp_rgb), 1))
+            )
             opacity_prob = torch.sigmoid(opacity).unsqueeze(1)
             neighbor_opacity_prob = torch.sigmoid(neighbor_opacity)
             blended_opacity = (
