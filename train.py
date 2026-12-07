@@ -794,7 +794,14 @@ def training_appearance(dataset, opt, pipe, lossp, testing_iterations, debug_fro
         mask = torch.ones_like(motion_gaussian.get_xyz[:, 0], dtype=torch.bool, device="cuda")
 
         
-        appearance_gaussian.edge_based_densify(motion_gaussian, motion_graph, mask, scene.cameras_extent, appearace_graph=appearace_graph, random=args.random)
+        # The first appearance frame is built from the motion cloud exactly
+        # like every later frame is (next_frame_init below), so it has to
+        # sanitise the children the same way.  Without the flag the nine
+        # children of a point copy its DC colour and its full opacity
+        # verbatim, so one bad motion point becomes nine opaque, fully
+        # saturated dots on the background, and the first frame is the only
+        # frame that is densified from the complete motion cloud.
+        appearance_gaussian.edge_based_densify(motion_gaussian, motion_graph, mask, scene.cameras_extent, appearace_graph=appearace_graph, random=args.random, sanitize_new_points=True)
 
         CONSOLE.log("Number of points after densify : ", appearance_gaussian._xyz.shape[0])
         
