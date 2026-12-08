@@ -27,7 +27,7 @@ sacctmgr update assoc where account=root user=ntang745 GrpSubmitJobs=20
 
 | | |
 |---|---|
-| 代码版本 | `20879c1`（fork/main），两个臂用**同一份**代码 |
+| 代码版本 | `ed25be5`（fork/main），两个臂用**同一份**代码 |
 | 唯一变量 | `--enable_opacity_reset` 开 / 关 |
 | 帧范围 | 源帧 910..919（prepared 的第 0..9 帧），共 10 帧 |
 | 相机 | 32 个 |
@@ -58,7 +58,7 @@ sacctmgr update assoc where account=root user=ntang745 GrpSubmitJobs=20
 ```bash
 git clone https://github.com/aaaaaaaaaaaxi/TaoGS.git ~/TaoGS
 cd ~/TaoGS
-git log --oneline -1          # 应该是 20879c1
+git log --oneline -1          # 应该是 ed25be5
 ```
 
 共享的 conda 环境和 `torch.hub` 缓存直接指过去，**不需要自己装环境**：
@@ -146,7 +146,7 @@ $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --worker
    `lilang_910_1010_taogs_2048_sanitize/prepared` 的 `visibility.npz`、
    第 0 帧和第 9 帧的 `00.png` 的 md5 完全相同，帧数也相同（100 帧）。
 2. **off 臂的训练行为与 sanitize run 一致。** sanitize run 跑在 commit `522428b`，
-   本 A/B 跑在 `20879c1`。这中间的 `train.py` 改动只有两类：写 manifest 的元数据
+   本 A/B 跑在 `ed25be5`。这中间的 `train.py` 改动只有两类：写 manifest 的元数据
    函数，和 `--enable_opacity_reset` 的开关及其调用点。后者全部由
    `args.enable_opacity_reset` 门控，默认关闭，所以**关臂的行为与 `522428b` 逐字相同**。
 
@@ -171,6 +171,10 @@ $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --worker
   这是为了防止第二个臂接着第一个臂的 checkpoint 跑，训出开关同时开又关的模型。
 - 作业要能续跑：中断后用**同样的** `WORK_NAME` 和 `OPACITY_RESET` 重新提交即可，
   脚本会从已有的 checkpoint 接着跑。
+- 同一个 run 目录同时只能有一个作业在写。脚本会在目录上加一把 `flock` 锁，
+  第二个作业会直接退出并提示 "another job is already writing"。
+  作业结束后内核自动释放，所以续跑不受影响。这条是为了防止
+  另一个账号的提交和 `ntang745` 自己的提交写进同一个目录。
 - 登录节点没有 GPU，`nvidia-smi` 会报 command not found；脚本把它当成警告而不是错误。
 - `GrpSubmitJobs` 的限制随时可能变化，提交前可以先查一眼：
   ```bash
