@@ -28,3 +28,6 @@ torchinductor_root/
 *.pth
 *.pt
 .pytest_cache/
+
+# Slurm writes the job output next to the repository when no --output is given.
+slurm-*.out
