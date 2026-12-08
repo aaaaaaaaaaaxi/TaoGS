@@ -24,6 +24,12 @@
 #   OPACITY_RESET    "1" to add --enable_opacity_reset      (default 0)
 #   REUSE_PREPARED   an existing prepared/ to copy          (default: prepare)
 #   PREPARED_INPLACE "1" to read REUSE_PREPARED in place    (default 0)
+#   TAOGS_PYTHON     an interpreter to use instead of activating the "taogs"
+#                    conda environment (default: conda activate taogs)
+#
+# TAOGS_PYTHON exists for a second user who has no environment of their own:
+# pointing it at a shared interpreter is enough, no clone of the conda
+# environment is needed.  The default is unchanged.
 #
 #SBATCH --job-name=opreset_ab
 #SBATCH --partition=emergency_gpu
@@ -93,8 +99,20 @@ if [[ "$PREPARED_INPLACE" == "1" ]]; then
 fi
 
 set +u
-source /hpc2ssd/softwares/anaconda3/etc/profile.d/conda.sh
-conda activate taogs
+if [[ -n "${TAOGS_PYTHON:-}" ]]; then
+  # An interpreter was named explicitly; use it and skip the conda
+  # environment, which the other user may not have.
+  if [[ ! -x "$TAOGS_PYTHON" ]]; then
+    echo "ERROR: TAOGS_PYTHON=$TAOGS_PYTHON is not an executable" >&2
+    exit 1
+  fi
+  PYEXE="$TAOGS_PYTHON"
+  echo "解释器: $PYEXE"
+else
+  source /hpc2ssd/softwares/anaconda3/etc/profile.d/conda.sh
+  conda activate taogs
+  PYEXE="$(command -v python)"
+fi
 set -u
 cd "$REPO"
 
@@ -149,7 +167,7 @@ if [[ -f "$ARM_FILE" ]]; then
   echo "resume: $WORK was started as [$HAVE_ARM]"
 fi
 if [[ -f "$RUN/run_manifest.json" ]]; then
-  HAVE_RESET="$(python - "$RUN/run_manifest.json" <<'PY'
+  HAVE_RESET="$("$PYEXE" - "$RUN/run_manifest.json" <<'PY'
 import json, sys
 try:
     d = json.load(open(sys.argv[1]))
@@ -170,7 +188,9 @@ mkdir -p "$WORK"
 echo "opacity_reset=$EXPECT_RESET" > "$ARM_FILE"
 
 echo "=== $(date) job=${SLURM_JOB_ID:-local} node=$(hostname) ==="
-nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv
+# A diagnostic, not a gate: a node without nvidia-smi on the PATH should not
+# abort a twelve hour run.
+nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv || echo "WARNING: nvidia-smi unavailable on this node"
 echo "source=$SOURCE frames=[$FRAME_ST,$FRAME_ED) cameras=$CAMERAS work=$WORK_NAME"
 echo "DC_FIX=$DC_FIX -> ${DC_FIX_ARGS[*]:-(none)}"
 echo "OPACITY_RESET=$OPACITY_RESET -> ${OPACITY_ARGS[*]:-(none)}"
@@ -214,7 +234,7 @@ else
   if [[ "$PRESERVE_ASPECT" == "1" ]]; then PREPARE_ARGS+=(--preserve-aspect); fi
   if [[ -n "$CANVAS_W" ]]; then PREPARE_ARGS+=(--canvas-width "$CANVAS_W"); fi
   if [[ -n "$CANVAS_H" ]]; then PREPARE_ARGS+=(--canvas-height "$CANVAS_H"); fi
-  python scripts/prepare_processed_sequence.py "${PREPARE_ARGS[@]}"
+  "$PYEXE" scripts/prepare_processed_sequence.py "${PREPARE_ARGS[@]}"
 fi
 ls -lh "$PREPARED/visibility.npz"
 ls "$PREPARED/image_white" | head -3
@@ -223,7 +243,7 @@ ls "$PREPARED/image_white" | head -3
 MSKIP=$(last_ckt "$RUN/motion/track/ckt")
 if [[ "$MSKIP" -lt $((FRAMES - 1)) ]]; then
   echo "=== [2/3] 运动阶段训练 (skip_frame=$MSKIP) ==="
-  python train.py --stage motion \
+  "$PYEXE" train.py --stage motion \
     -s "$PREPARED/image_white" -m "$RUN" \
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
@@ -236,7 +256,7 @@ fi
 ASKIP=$(last_ckt "$RUN/appearance/ckt")
 if [[ "$ASKIP" -lt $((FRAMES - 1)) ]]; then
   echo "=== [2/3] 外观阶段训练 (skip_frame=$ASKIP) ==="
-  python train.py --stage appearance \
+  "$PYEXE" train.py --stage appearance \
     -s "$PREPARED/image_white" -m "$RUN" \
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
@@ -251,7 +271,7 @@ ls "$RUN/appearance/ckt" | head -3 || true
 # ---------------------------------------------------------------- 3. rendering
 echo "=== [3/3] 渲染 ==="
 rm -rf "$RENDER"
-python render.py -m "$RUN" --stage appearance \
+"$PYEXE" render.py -m "$RUN" --stage appearance \
   --frame_st 0 --frame_ed "$FRAMES" \
   --camera_start 0 --camera_end "$CAMERAS" \
   --output_dir "$RENDER"
