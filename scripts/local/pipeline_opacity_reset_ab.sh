@@ -115,7 +115,11 @@ echo "DC_FIX=$DC_FIX -> ${DC_FIX_ARGS[*]:-(none)}"
 echo "OPACITY_RESET=$OPACITY_RESET -> ${OPACITY_ARGS[*]:-(none)}"
 
 # ---------------------------------------------------------------- 1. preprocess
-if [[ -n "$REUSE_PREPARED" && -d "$REUSE_PREPARED/image_white" && ! -d "$PREPARED/image_white" ]]; then
+if [[ -d "$PREPARED/image_white" ]]; then
+  # A resumed run: the prepared sequence is already there.  Running the
+  # preparation again would fail on the differing preprocessing metadata.
+  echo "=== [1/3] 准备图已存在, 跳过预处理 ==="
+elif [[ -n "$REUSE_PREPARED" && -d "$REUSE_PREPARED/image_white" ]]; then
   echo "=== [1/3] 复用已验证的准备图 $REUSE_PREPARED ==="
   mkdir -p "$WORK"
   cp -a "$REUSE_PREPARED" "$PREPARED"
