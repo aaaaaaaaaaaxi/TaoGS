@@ -526,9 +526,18 @@ class GaussianModel:
         PlyData([el]).write(path)
 
     def reset_opacity(self):
+        if self._opacity_static is not None:
+            # The static/dynamic split keeps the frozen opacity outside the
+            # optimizer, so installing the concatenated tensor would give the
+            # optimizer a parameter of the wrong shape.  The split is never
+            # created today (update_static has no call site); this is a guard
+            # against a future one, not a behaviour change.
+            CONSOLE.log("Skipping opacity reset: the model has a frozen static part")
+            return False
         opacities_new = inverse_sigmoid(torch.min(self.get_opacity, torch.ones_like(self.get_opacity)*0.01))
         optimizable_tensors = self.replace_tensor_to_optimizer(opacities_new, "opacity")
         self._opacity = optimizable_tensors["opacity"]
+        return True
 
     def load_ply(self, path, spatial_lr_scale : float):
         CONSOLE.log("Loading ply file : ", path)

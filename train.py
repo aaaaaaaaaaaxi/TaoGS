@@ -659,6 +659,25 @@ def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterat
                     k=8,
                 )
 
+            if (
+                args.enable_opacity_reset
+                and is_start_frame
+                and iteration < opt.densify_until_iter
+                and (
+                    iteration % opt.opacity_reset_interval == 0
+                    or (dataset.white_background and iteration == opt.densify_from_iter)
+                )
+            ):
+                # DualGS resets the opacity of every Gaussian to 0.01 on this
+                # schedule.  Without it the opacity of every point drifts to
+                # 1.0, `prune_to_target_by_opacity` then throws away the most
+                # transparent points, and the reconstruction stays fully opaque.
+                if gaussians_canonical.reset_opacity():
+                    CONSOLE.log(
+                        "Opacity reset at iteration %d (motion): %d points, median opacity %.4f"
+                        % (iteration, gaussians_canonical.get_xyz.shape[0],
+                           float(gaussians_canonical.get_opacity.median().item()))
+                    )
 
             topology_prune_start = opt.topo_densify_from_iter + opt.topo_densification_interval
             if is_start_frame==False and iteration > topology_prune_start and iteration % opt.topo_densification_interval == 0:
@@ -955,6 +974,22 @@ def training_appearance(dataset, opt, pipe, lossp, testing_iterations, debug_fro
                 appearance_gaussian.max_radii2D[visibility_filter] = torch.max(appearance_gaussian.max_radii2D[visibility_filter], radii[visibility_filter])
                 appearance_gaussian.add_densification_stats(viewspace_point_tensor, visibility_filter)
 
+                if (
+                    args.enable_opacity_reset
+                    and (
+                        iteration % opt.opacity_reset_interval == 0
+                        or (dataset.white_background and iteration == opt.densify_from_iter)
+                    )
+                ):
+                    # See the motion stage for the rationale; DualGS uses the
+                    # same schedule in its skin (appearance) stage.
+                    if appearance_gaussian.reset_opacity():
+                        CONSOLE.log(
+                            "Opacity reset at iteration %d (appearance): %d points, median opacity %.4f"
+                            % (iteration, appearance_gaussian.get_xyz.shape[0],
+                               float(appearance_gaussian.get_opacity.median().item()))
+                        )
+
 
             if iteration < opt.iterations:
                     appearance_gaussian.optimizer.step()
@@ -1157,6 +1192,14 @@ if __name__ == "__main__":
              "forward pass sees a positive value again, so the colour can "
              "still be recovered.  Applied in the motion and in the "
              "appearance stage, so it covers every frame.",
+    )
+    parser.add_argument(
+        "--enable_opacity_reset",
+        action="store_true",
+        help="periodically reset the opacity of every Gaussian to 0.01, the way "
+             "DualGS does.  Without it the opacity of every point drifts to 1.0, "
+             "the pruning keeps the most opaque points, and the reconstruction "
+             "stays fully opaque.  Off by default.",
     )
 
     args = parser.parse_args(sys.argv[1:])
