@@ -41,6 +41,70 @@ from utils.point_budget import (
 CONSOLE = Console(width=120)
 
 
+def jsonable(value):
+    """Convert an argparse value into something json.dump can write.
+
+    The manifest is the only durable record of a run, so it stores the whole
+    command line.  argparse namespaces are plain values in practice, but a
+    value that is not a JSON primitive must not be able to break the dump.
+    """
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (list, tuple, set)):
+        return [jsonable(item) for item in value]
+    if isinstance(value, dict):
+        return {str(key): jsonable(item) for key, item in value.items()}
+    return str(value)
+
+
+def code_provenance():
+    """Record which code this run was trained with.
+
+    A run directory says what was produced, never with which tree.  Two runs
+    of the same command line can differ because the tree changed in between,
+    so the manifest has to carry the commit.  The commit alone is not enough:
+    the working tree may have carried uncommitted changes when the job ran,
+    and the job may have run from a worktree or a detached checkout.
+
+    Everything here is best effort.  A missing git, a repository without a
+    HEAD or a read-only source tree must never stop a training job, so every
+    failure degrades to a null field instead of an exception.
+    """
+    info = {
+        "commit": None,
+        "branch": None,
+        "commit_date": None,
+        "dirty": None,
+        "dirty_tracked_files": None,
+        "untracked_count": None,
+        "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
+        "pipeline_script": os.environ.get("TAOGS_PIPELINE_SCRIPT"),
+    }
+    try:
+        import subprocess
+
+        def git(*argv):
+            return subprocess.check_output(
+                ["git", *argv], stderr=subprocess.DEVNULL, text=True).strip()
+
+        info["commit"] = git("rev-parse", "HEAD") or None
+        info["branch"] = git("rev-parse", "--abbrev-ref", "HEAD") or None
+        info["commit_date"] = git("log", "-1", "--format=%cI") or None
+        # Tracked changes are the ones that can change the trained code.  The
+        # untracked files are the local analysis scripts, which never are, so
+        # they are only counted.
+        tracked = git("status", "--porcelain", "--untracked-files=no")
+        info["dirty"] = bool(tracked)
+        if tracked:
+            info["dirty_tracked_files"] = tracked.splitlines()[:64]
+        untracked = git("ls-files", "--others", "--exclude-standard")
+        info["untracked_count"] = len(untracked.splitlines()) if untracked else 0
+    except Exception:
+        # No git, no HEAD, no permission: the fields stay null.
+        pass
+    return info
+
+
 def resolve_run_root(
     requested_model_path,
     source_path,
@@ -321,6 +385,8 @@ def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterat
         "densify_grad_threshold": float(opt.densify_grad_threshold),
         "flow_path": args.flow_path,
         "dataset_source_path": dataset.source_path,
+        "code": code_provenance(),
+        "cli_args": jsonable(vars(args)),
     }
     tb_writer = prepare_output_and_logger(
         dataset,

@@ -44,6 +44,9 @@
 #SBATCH --output=/hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_870_880_white_arn/logs/pipeline_%j.log
 
 set -eo pipefail
+# The pipeline records its own path so that train.py can store it in
+# the run manifest next to the commit the run was trained with.
+export TAOGS_PIPELINE_SCRIPT="${BASH_SOURCE[0]}"
 
 # Slurm copies the batch script into /var/spool before running it, so BASH_SOURCE
 # points at the spool copy and cannot be used to locate the repo.  Prefer the
