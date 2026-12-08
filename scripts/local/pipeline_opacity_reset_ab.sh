@@ -187,6 +187,19 @@ fi
 mkdir -p "$WORK"
 echo "opacity_reset=$EXPECT_RESET" > "$ARM_FILE"
 
+# Two jobs writing the same run directory would interleave their
+# checkpoints and produce a model that is neither arm.  The arm check
+# above catches the case where the two jobs disagree about the switch,
+# but not the case where they agree.  The lock catches it: the kernel
+# releases it when the job ends, so a resumed run can always take it
+# again, and a second job standing by finds it held and stops.
+exec 9>"$WORK/.lock"
+if ! flock -n 9; then
+  echo "ERROR: another job is already writing $WORK" >&2
+  echo "       wait for it to finish, or use a different WORK_NAME" >&2
+  exit 1
+fi
+
 echo "=== $(date) job=${SLURM_JOB_ID:-local} node=$(hostname) ==="
 # A diagnostic, not a gate: a node without nvidia-smi on the PATH should not
 # abort a twelve hour run.
