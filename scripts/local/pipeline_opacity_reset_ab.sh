@@ -19,7 +19,7 @@
 #   FRAME_ST/ED      the source frame range, right-open     (required)
 #   CAMERAS          how many cameras to render             (default 4)
 #   CANVAS_W/H       the prepared canvas                    (default: reuse only)
-#   PRESERVE_ASPECT  "1" to letterbox the source            (default 0)
+#   PRESERVE_ASPECT  "1" to letterbox the source            (required when preparing)
 #   DC_FIX           margin,floor,all or off                (default all)
 #   OPACITY_RESET    "1" to add --enable_opacity_reset      (default 0)
 #   REUSE_PREPARED   an existing prepared/ to copy          (default: prepare)
@@ -66,6 +66,7 @@ fi
 CAMERAS="${CAMERAS:-4}"
 CANVAS_W="${CANVAS_W:-}"
 CANVAS_H="${CANVAS_H:-}"
+PRESERVE_ASPECT_SET="${PRESERVE_ASPECT+x}"
 PRESERVE_ASPECT="${PRESERVE_ASPECT:-0}"
 DC_FIX="${DC_FIX:-all}"
 OPACITY_RESET="${OPACITY_RESET:-0}"
@@ -107,8 +108,53 @@ OPACITY_ARGS=()
 if [[ "$OPACITY_RESET" == "1" ]]; then
   OPACITY_ARGS+=(--enable_opacity_reset)
 fi
+EXPECT_RESET="false"
+if [[ "$OPACITY_RESET" == "1" ]]; then EXPECT_RESET="true"; fi
 
-echo "=== $(date) job=$SLURM_JOB_ID node=$(hostname) ==="
+# ---------------------------------------------------------------- the arm check
+# The two arms of the A/B must not share a run directory.  If they did, the
+# second arm would find the first arm's checkpoints, treat them as its own
+# and continue from them, and the result would be a model trained with the
+# switch on and off at once, with nothing in the log to show it.
+#
+# Refusing to reuse a directory outright is not an option: the jobs run for
+# hours and have to be resumable.  So the arm is checked instead.  The
+# manifest records the switch, and train.py writes the manifest before the
+# first checkpoint, so a directory with a manifest has a model and the
+# directory can be compared; a directory without one holds no checkpoint yet
+# and is safe to continue.
+ARM_FILE="$WORK/ab_arm.txt"
+if [[ -f "$ARM_FILE" ]]; then
+  HAVE_ARM="$(cat "$ARM_FILE")"
+  if [[ "$HAVE_ARM" != "opacity_reset=$EXPECT_RESET" ]]; then
+    echo "ERROR: $WORK was started as [$HAVE_ARM] but this run is [opacity_reset=$EXPECT_RESET]" >&2
+    echo "       the two arms of the A/B must use different WORK_NAME values" >&2
+    exit 1
+  fi
+  echo "resume: $WORK was started as [$HAVE_ARM]"
+fi
+if [[ -f "$RUN/run_manifest.json" ]]; then
+  HAVE_RESET="$(python - "$RUN/run_manifest.json" <<'PY'
+import json, sys
+try:
+    d = json.load(open(sys.argv[1]))
+    print(str(d.get("cli_args", {}).get("enable_opacity_reset", "missing")).lower())
+except Exception:
+    print("unreadable")
+PY
+)"
+  if [[ "$HAVE_RESET" != "$EXPECT_RESET" ]]; then
+    echo "ERROR: $RUN was produced with --enable_opacity_reset=$HAVE_RESET," \
+         "this run uses $EXPECT_RESET" >&2
+    echo "       the two arms of the A/B must use different WORK_NAME values" >&2
+    exit 1
+  fi
+  echo "resume: $RUN carries enable_opacity_reset=$HAVE_RESET"
+fi
+mkdir -p "$WORK"
+echo "opacity_reset=$EXPECT_RESET" > "$ARM_FILE"
+
+echo "=== $(date) job=${SLURM_JOB_ID:-local} node=$(hostname) ==="
 nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv
 echo "source=$SOURCE frames=[$FRAME_ST,$FRAME_ED) cameras=$CAMERAS work=$WORK_NAME"
 echo "DC_FIX=$DC_FIX -> ${DC_FIX_ARGS[*]:-(none)}"
@@ -121,10 +167,26 @@ if [[ -d "$PREPARED/image_white" ]]; then
   echo "=== [1/3] 准备图已存在, 跳过预处理 ==="
 elif [[ -n "$REUSE_PREPARED" && -d "$REUSE_PREPARED/image_white" ]]; then
   echo "=== [1/3] 复用已验证的准备图 $REUSE_PREPARED ==="
-  mkdir -p "$WORK"
-  cp -a "$REUSE_PREPARED" "$PREPARED"
+  mkdir -p "$PREPARED"
+  # Copy the contents, not the directory: `cp -a src dst` puts the source
+  # *inside* dst when dst already exists, which happens when a previous run
+  # was interrupted before it wrote image_white.
+  cp -a "$REUSE_PREPARED/." "$PREPARED/"
 else
   echo "=== [1/3] 可见性预处理 (CoTracker3) ==="
+  # The point budget is scaled with the content box the dataset is prepared
+  # with, and --preserve-aspect decides that box: on the 2048x1500 canvas
+  # the letterboxed content is 1475x1080 (38569 points) while the stretched
+  # one is 1920x1080 (29630 points), 23% fewer.  A silent default would
+  # therefore change the size of the model, so it has to be said out loud.
+  if [[ -z "$PRESERVE_ASPECT_SET" ]]; then
+    echo "ERROR: PRESERVE_ASPECT is not set and no prepared sequence is reused." >&2
+    echo "       It changes the content box and with it the point budget" >&2
+    echo "       (2048x1500: 1 -> 38569 points, 0 -> 29630 points)." >&2
+    echo "       Set PRESERVE_ASPECT=1 or 0 explicitly, or point" >&2
+    echo "       REUSE_PREPARED at a prepared sequence." >&2
+    exit 1
+  fi
   VIEW="$WORK/src_seq_${FRAME_ST}_${FRAME_ED}"
   mkdir -p "$VIEW"
   for ((i = 0; i < FRAMES; i++)); do
