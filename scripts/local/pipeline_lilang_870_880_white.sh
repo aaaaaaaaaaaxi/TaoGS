@@ -46,6 +46,18 @@ if [[ -z "$REPO" ]]; then
   exit 1
 fi
 REPO="$(cd "$REPO" && pwd)"
+# The commit is written into the log next to the run, so that a run can be
+# traced back to the tree that produced it without guessing.  A run whose
+# manifest holds the commit does not need this, but not every run writes a
+# manifest, and the log is the one file every run has.
+GIT_COMMIT="$(git -C "$REPO" rev-parse HEAD 2>/dev/null || echo unknown)"
+if [[ -z "$(git -C "$REPO" status --porcelain --untracked-files=no 2>/dev/null)" ]]; then
+  GIT_DIRTY="no"
+else
+  GIT_DIRTY="yes"
+fi
+echo "git commit: $GIT_COMMIT"
+echo "git dirty: $GIT_DIRTY"
 WORK="$REPO/output/lilang_870_880_white"
 PREPARED="$WORK/prepared"
 RUN="$WORK/run"
