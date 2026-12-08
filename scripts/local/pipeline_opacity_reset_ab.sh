@@ -23,6 +23,7 @@
 #   DC_FIX           margin,floor,all or off                (default all)
 #   OPACITY_RESET    "1" to add --enable_opacity_reset      (default 0)
 #   REUSE_PREPARED   an existing prepared/ to copy          (default: prepare)
+#   PREPARED_INPLACE "1" to read REUSE_PREPARED in place    (default 0)
 #
 #SBATCH --job-name=opreset_ab
 #SBATCH --partition=emergency_gpu
@@ -71,11 +72,25 @@ PRESERVE_ASPECT="${PRESERVE_ASPECT:-0}"
 DC_FIX="${DC_FIX:-all}"
 OPACITY_RESET="${OPACITY_RESET:-0}"
 REUSE_PREPARED="${REUSE_PREPARED:-}"
+PREPARED_INPLACE="${PREPARED_INPLACE:-0}"
 
 WORK="$REPO/output/$WORK_NAME"
 PREPARED="$WORK/prepared"
 RUN="$WORK/run"
 RENDER="$WORK/render"
+
+# The prepared sequence is read-only during training, so both arms of the A/B
+# can read the same one instead of each copying it.  A prepared sequence of
+# a hundred frames is several gigabytes, and a ten frame run uses a tenth of
+# it, so the copy is mostly waste.
+if [[ "$PREPARED_INPLACE" == "1" ]]; then
+  if [[ -z "$REUSE_PREPARED" || ! -d "$REUSE_PREPARED/image_white" ]]; then
+    echo "ERROR: PREPARED_INPLACE=1 needs REUSE_PREPARED to point at a prepared sequence" >&2
+    exit 1
+  fi
+  PREPARED="$REUSE_PREPARED"
+  echo "准备图就地复用: $PREPARED (训练期间只读)"
+fi
 
 set +u
 source /hpc2ssd/softwares/anaconda3/etc/profile.d/conda.sh
