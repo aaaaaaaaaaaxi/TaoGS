@@ -26,6 +26,8 @@
 #   DC_MARGIN        the value of --first_frame_color_margin (default 0.01)
 #   DC_FLOOR         the value of --dc_floor_projection      (default 0.01)
 #   OPACITY_RESET    "1" to add --enable_opacity_reset      (default 0)
+#   CHILD_COLOR_FROM_PARENT
+#                    "1" to add --densify_child_color_parent (default 0)
 #   REUSE_PREPARED   an existing prepared/ to copy          (default: prepare)
 #   PREPARED_INPLACE "1" to read REUSE_PREPARED in place    (default 0)
 #   TAOGS_PYTHON     an interpreter to use instead of activating the "taogs"
@@ -98,6 +100,7 @@ if [[ -z "$RENDER_CAMERAS" ]]; then
   fi
 fi
 OPACITY_RESET="${OPACITY_RESET:-0}"
+CHILD_COLOR_FROM_PARENT="${CHILD_COLOR_FROM_PARENT:-0}"
 REUSE_PREPARED="${REUSE_PREPARED:-}"
 PREPARED_INPLACE="${PREPARED_INPLACE:-0}"
 
@@ -161,6 +164,10 @@ esac
 OPACITY_ARGS=()
 if [[ "$OPACITY_RESET" == "1" ]]; then
   OPACITY_ARGS+=(--enable_opacity_reset)
+fi
+CHILD_ARGS=()
+if [[ "$CHILD_COLOR_FROM_PARENT" == "1" ]]; then
+  CHILD_ARGS+=(--densify_child_color_parent)
 fi
 EXPECT_RESET="false"
 if [[ "$OPACITY_RESET" == "1" ]]; then EXPECT_RESET="true"; fi
@@ -238,6 +245,7 @@ nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv || echo "WARNI
 echo "source=$SOURCE frames=[$FRAME_ST,$FRAME_ED) render_cameras=[$RENDER_CAMERAS] work=$WORK_NAME"
 echo "DC_FIX=$DC_FIX -> ${DC_FIX_ARGS[*]:-(none)}"
 echo "OPACITY_RESET=$OPACITY_RESET -> ${OPACITY_ARGS[*]:-(none)}"
+echo "CHILD_COLOR_FROM_PARENT=$CHILD_COLOR_FROM_PARENT -> ${CHILD_ARGS[*]:-(none)}"
 
 # ---------------------------------------------------------------- 1. preprocess
 if [[ -d "$PREPARED/image_white" ]]; then
@@ -292,7 +300,7 @@ if [[ "$MSKIP" -lt $((FRAMES - 1)) ]]; then
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
     --parallel_load --skip_frame "$MSKIP" \
-    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}"
+    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}"
 else
   echo "=== [2/3] 运动阶段已完成，跳过 ==="
 fi
@@ -305,7 +313,7 @@ if [[ "$ASKIP" -lt $((FRAMES - 1)) ]]; then
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
     --parallel_load --skip_frame "$ASKIP" \
-    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}"
+    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}"
 else
   echo "=== [2/3] 外观阶段已完成，跳过 ==="
 fi

@@ -103,7 +103,8 @@ def quaternion_rotate_vector(q, v):
     # 返回旋转后的向量（取虚部部分）
     return v_rotated[..., 1:]  # 忽略第一个分量（实部）
 
-def edge_child_features_dc(features_dc, neighbor_features_dc, edge_weights):
+def edge_child_features_dc(features_dc, neighbor_features_dc, edge_weights,
+                           child_color_from_parent=False):
     """The DC colour of the children that the edge densification creates.
 
     The children are placed along the edge between a point and its graph
@@ -117,11 +118,21 @@ def edge_child_features_dc(features_dc, neighbor_features_dc, edge_weights):
     The interpolated colour is also the diagnostic that shows how many of the
     children the interpolation turns magenta, so it is returned next to the
     value that is actually used.
+
+    With ``child_color_from_parent`` the children take the parent's colour
+    instead of the blend.  The blend is what turns a child magenta, so this
+    removes that creation path; the position on the edge and the opacity
+    handling stay as they are, which is what keeps the change from also
+    handing the children the full opacity of their parent.
     """
     interp = (
         features_dc.unsqueeze(1) * (1.0 - edge_weights.unsqueeze(-1))
         + neighbor_features_dc * edge_weights.unsqueeze(-1)
     ).reshape(-1, *features_dc.shape[1:])
+    if child_color_from_parent:
+        inherited = features_dc.unsqueeze(1).expand(
+            -1, edge_weights.shape[1], -1, -1).reshape(-1, *features_dc.shape[1:])
+        return inherited, interp
     return interp, interp
 
 
@@ -1259,7 +1270,7 @@ class GaussianModel:
         self.prune_points(prune_filter)
 
 
-    def edge_based_densify(self, motion_gaussian, gaussian_graph, new_mask,  spatial_lr_scale : float, offset_min=1/3, offset_max=1/2, appearace_graph=None, random=False, sanitize_new_points=False):
+    def edge_based_densify(self, motion_gaussian, gaussian_graph, new_mask,  spatial_lr_scale : float, offset_min=1/3, offset_max=1/2, appearace_graph=None, random=False, sanitize_new_points=False, child_color_from_parent=False):
         """
         For each Gaussian, create new Gaussians along edges to neighbors.
         New Gaussians are placed between [offset_min, offset_max] along each edge.
@@ -1315,7 +1326,8 @@ class GaussianModel:
             neighbor_features_rest = motion_gaussian._features_rest[indices]
             neighbor_opacity = motion_gaussian._opacity[indices]
             new_features_dc, interp_dc = edge_child_features_dc(
-                features_dc, neighbor_features_dc, edge_weights)
+                features_dc, neighbor_features_dc, edge_weights,
+                child_color_from_parent=child_color_from_parent)
             new_features_rest = (
                 features_rest.unsqueeze(1) * (1.0 - edge_weights.unsqueeze(-1))
                 + neighbor_features_rest * edge_weights.unsqueeze(-1)

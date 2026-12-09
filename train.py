@@ -779,6 +779,7 @@ def next_frame_init(appearance_gaussian, motion_gaussian, dataset, spatial_lr_sc
         appearace_graph=appearace_graph,
         random=args.random,
         sanitize_new_points=True,
+        child_color_from_parent=args.densify_child_color_parent,
     )
 
 
@@ -886,7 +887,7 @@ def training_appearance(dataset, opt, pipe, lossp, testing_iterations, debug_fro
         # verbatim, so one bad motion point becomes nine opaque, fully
         # saturated dots on the background, and the first frame is the only
         # frame that is densified from the complete motion cloud.
-        appearance_gaussian.edge_based_densify(motion_gaussian, motion_graph, mask, scene.cameras_extent, appearace_graph=appearace_graph, random=args.random, sanitize_new_points=True)
+        appearance_gaussian.edge_based_densify(motion_gaussian, motion_graph, mask, scene.cameras_extent, appearace_graph=appearace_graph, random=args.random, sanitize_new_points=True, child_color_from_parent=args.densify_child_color_parent)
 
         CONSOLE.log("Number of points after densify : ", appearance_gaussian._xyz.shape[0])
         
@@ -1200,6 +1201,18 @@ if __name__ == "__main__":
              "DualGS does.  Without it the opacity of every point drifts to 1.0, "
              "the pruning keeps the most opaque points, and the reconstruction "
              "stays fully opaque.  Off by default.",
+    )
+
+    parser.add_argument(
+        "--densify_child_color_parent",
+        action="store_true",
+        help="let the children of the edge densification take the colour of "
+             "their parent instead of the blend between the parent and the "
+             "neighbour they are placed towards.  The blend of a saturated "
+             "red garment with the blue embroidery is what turns a child "
+             "magenta, so this removes that creation path.  The opacity is "
+             "still divided across the children, so the children do not also "
+             "inherit the full opacity of their parent.  Off by default.",
     )
 
     args = parser.parse_args(sys.argv[1:])
