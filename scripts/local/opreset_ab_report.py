@@ -107,9 +107,11 @@ def main():
     ap.add_argument("--camera-ids", type=int, nargs="+", default=[2, 3],
                     help="camera IDs to evaluate; the two cameras the runs render")
     ap.add_argument("--workers", type=int, default=32)
+    ap.add_argument("--off-label", default="off")
+    ap.add_argument("--on-label", default="on")
     args = ap.parse_args()
 
-    spec = [("off", args.off), ("on", args.on)]
+    spec = [(args.off_label, args.off), (args.on_label, args.on)]
     if args.reference:
         spec.append(("reference", args.reference))
 
