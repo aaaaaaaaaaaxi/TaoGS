@@ -184,6 +184,34 @@ $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --worker
 两者的 PSNR/品红数应该基本一致（差异只来自随机性和续跑边界）。
 如果差很多，说明两臂的环境不一致，A/B 就不成立，先查这个再往下走。
 
+### 参照的实测值（帧 0..9 × 32 相机）
+
+在参照 run 上直接量出来、用来对照的数：
+
+| | 全图 PSNR | 前景 PSNR | 品红像素 |
+|---|---|---|---|
+| sanitize run，帧 0..9 × 32 相机 | **29.05** | **21.96** | **148,795**（0.0151%） |
+
+⚠️ 这些和交接卡里那张表的 **30.26 / 22.62 / 35,624** 不是一回事：那张表是
+**整个 100 帧** run 的数，这里是 A/B 实际比的那 10 帧。**不要拿两边的数互相对照**，
+A/B 的对照基准是上面这一行。
+
+逐帧品红（参照）：frame 0 4,747 / 1 46,428 / 2 23,053 / 3 11,048 / 4 11,803 /
+5 9,050 / 6 8,931 / 7 10,811 / 8 12,977 / 9 9,947。
+
+### 一条命令出全部结论
+
+```bash
+$TAOGS_PYTHON scripts/local/opreset_ab_report.py --frames 10 --cameras 32 --workers 32 \
+  --off "$PWD/output/lilang_910_920_opreset_off/render" \
+  --on  "$PWD/output/lilang_910_920_opreset_on/render" \
+  --reference /hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_910_1010_taogs_2048_sanitize/render
+```
+
+它给出三个 run 的汇总表、开关带来的差值、逐帧品红对比、最差相机前景 PSNR，
+以及最后的**复现校验**：off 臂与参照 run 的全图/前景 PSNR 差 ≤ 0.30 dB、
+品红差 ≤ 15% 才算复现成功——不成功就说明两臂差的不只是开关，先修环境。
+
 ⚠️ 参照 run 的 `render/` 对 `xzhu021` 是 `Permission denied`（文件 `-rw-------`、
 目录没有组权限）。要比这个参照，得先由 `ntang745` 那边开一次读权限：
 
