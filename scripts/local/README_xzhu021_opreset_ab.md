@@ -11,6 +11,7 @@
 |---|---|---|
 | 代码 / 提交 | `/hpc2hdd/home/xzhu021/ZXL/TaoGS` | 本账号的 clone，改动直接 commit 并 push 到 fork |
 | 训练产物 | `~/ZXL/TaoGS/output/<WORK_NAME>/` | `run/`、`render/`、`logs/` 都在这里 |
+| 渲染口径 | 只渲染相机 **2 和 3** | `RENDER_CAMERAS` 默认值，评测也只看这两个 |
 | 数据（只读） | `ntang745` 的 prepared、HiFiHuman、conda env、torch.hub 缓存 | 组权限只读共享，那边不再被写 |
 
 所以下面**方案 A 是标准做法**；方案 B（产物写进 `ntang745` 的仓库）不再使用。
@@ -66,7 +67,8 @@ sacctmgr update assoc where account=root user=ntang745 GrpSubmitJobs=20
 | 代码版本 | `53f80a9`（fork/main），两个臂用**同一份**代码 |
 | 唯一变量 | `--enable_opacity_reset` 开 / 关 |
 | 帧范围 | 源帧 910..919（prepared 的第 0..9 帧），共 10 帧 |
-| 相机 | 32 个 |
+| 渲染相机 | **2、3** 两个（`RENDER_CAMERAS` 默认值） |
+| 准备图里的相机 | 32 个，渲染只取其中两个 |
 | DC 开关 | `--first_frame_color_margin 0.01 --dc_floor_projection 0.01`（`DC_FIX=all`） |
 | 准备图 | 复用 `lilang_910_1010_taogs_2048/prepared`（100 帧，canvas 2048x1500，点预算 38569） |
 
@@ -121,7 +123,7 @@ mkdir -p "$PWD/output/$WORK/logs"
 sbatch --parsable --job-name=op910_off --partition=emergency_gpu \
   --gres=gpu:a800:1 --nodes=1 --ntasks=1 --cpus-per-task=8 --time=12:00:00 \
   --output="$PWD/output/$WORK/logs/pipeline_%j.log" \
-  --export=ALL,WORK_NAME=$WORK,FRAME_ST=910,FRAME_ED=920,CAMERAS=32,DC_FIX=all,OPACITY_RESET=0,PREPARED_INPLACE=1,REUSE_PREPARED=/hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_910_1010_taogs_2048/prepared,SOURCE=/hpc2hdd/home/ntang745/workspace/HiFiHuman/huangmeixi/Video_20260728_344_lilang_new \
+  --export=ALL,WORK_NAME=$WORK,FRAME_ST=910,FRAME_ED=920,DC_FIX=all,OPACITY_RESET=0,PREPARED_INPLACE=1,REUSE_PREPARED=/hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_910_1010_taogs_2048/prepared,SOURCE=/hpc2hdd/home/ntang745/workspace/HiFiHuman/huangmeixi/Video_20260728_344_lilang_new \
   scripts/local/pipeline_opacity_reset_ab.sh
 ```
 
@@ -134,7 +136,7 @@ mkdir -p "$PWD/output/$WORK/logs"
 sbatch --parsable --job-name=op910_on --partition=emergency_gpu \
   --gres=gpu:a800:1 --nodes=1 --ntasks=1 --cpus-per-task=8 --time=12:00:00 \
   --output="$PWD/output/$WORK/logs/pipeline_%j.log" \
-  --export=ALL,WORK_NAME=$WORK,FRAME_ST=910,FRAME_ED=920,CAMERAS=32,DC_FIX=all,OPACITY_RESET=1,PREPARED_INPLACE=1,REUSE_PREPARED=/hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_910_1010_taogs_2048/prepared,SOURCE=/hpc2hdd/home/ntang745/workspace/HiFiHuman/huangmeixi/Video_20260728_344_lilang_new \
+  --export=ALL,WORK_NAME=$WORK,FRAME_ST=910,FRAME_ED=920,DC_FIX=all,OPACITY_RESET=1,PREPARED_INPLACE=1,REUSE_PREPARED=/hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_910_1010_taogs_2048/prepared,SOURCE=/hpc2hdd/home/ntang745/workspace/HiFiHuman/huangmeixi/Video_20260728_344_lilang_new \
   scripts/local/pipeline_opacity_reset_ab.sh
 ```
 
@@ -150,7 +152,7 @@ sbatch --parsable --job-name=op910_on --partition=emergency_gpu \
 
 ```bash
 cd ~/ZXL/TaoGS
-$TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --workers 32 \
+$TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --camera-ids 2 3 --workers 32 \
   --run "off=$PWD/output/lilang_910_920_opreset_off/render" \
   --run "on=$PWD/output/lilang_910_920_opreset_on/render"
 ```
@@ -176,7 +178,7 @@ $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --worker
    （那个 static/dynamic split 从未创建）。所以**关臂的行为与 `522428b` 逐字相同**。
 
 ```bash
-$TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --workers 32 \
+$TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --camera-ids 2 3 --workers 32 \
   --run "sanitize_910_920=$PWD/output/lilang_910_1010_taogs_2048_sanitize/render" \
   --run "off=$PWD/output/lilang_910_920_opreset_off/render"
 ```
@@ -184,25 +186,31 @@ $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --worker
 两者的 PSNR/品红数应该基本一致（差异只来自随机性和续跑边界）。
 如果差很多，说明两臂的环境不一致，A/B 就不成立，先查这个再往下走。
 
-### 参照的实测值（帧 0..9 × 32 相机）
+### 参照的实测值（帧 0..9 × 相机 2、3）
 
 在参照 run 上直接量出来、用来对照的数：
 
 | | 全图 PSNR | 前景 PSNR | 品红像素 |
 |---|---|---|---|
-| sanitize run，帧 0..9 × 32 相机 | **29.05** | **21.96** | **148,795**（0.0151%） |
+| sanitize run，帧 0..9 × 相机 2、3 | **26.80** | **22.10** | **13,757**（0.0224%） |
+| （同样这 10 帧，32 个相机全算） | 29.05 | 21.96 | 148,795 |
 
-⚠️ 这些和交接卡里那张表的 **30.26 / 22.62 / 35,624** 不是一回事：那张表是
+⚠️ 这两个数都不是交接卡里那张表的 **30.26 / 22.62 / 35,624**：那张表是
 **整个 100 帧** run 的数，这里是 A/B 实际比的那 10 帧。**不要拿两边的数互相对照**，
-A/B 的对照基准是上面这一行。
+A/B 的对照基准是上面第一行。
 
-逐帧品红（参照）：frame 0 4,747 / 1 46,428 / 2 23,053 / 3 11,048 / 4 11,803 /
-5 9,050 / 6 8,931 / 7 10,811 / 8 12,977 / 9 9,947。
+逐帧品红（参照，相机 2、3）：frame 0 173 / 1 6,061 / 2 3,504 / 3 760 / 4 950 /
+5 612 / 6 572 / 7 512 / 8 280 / 9 333。
+
+⚠️ 品红并不平均分布在相机上：参照 run 里 cam 1 独占 12.2%（18,161 像素），
+cam 2 占 7.9%，cam 3 只有 1.4%。**只看相机 2、3 就只覆盖了全部品红的 9.2%**，
+品红信号会明显比 32 相机口径弱；PSNR 的口径变化同样存在，但两个臂之间是同口径，
+差值仍可比。
 
 ### 一条命令出全部结论
 
 ```bash
-$TAOGS_PYTHON scripts/local/opreset_ab_report.py --frames 10 --cameras 32 --workers 32 \
+$TAOGS_PYTHON scripts/local/opreset_ab_report.py --frames 10 --camera-ids 2 3 --workers 32 \
   --off "$PWD/output/lilang_910_920_opreset_off/render" \
   --on  "$PWD/output/lilang_910_920_opreset_on/render" \
   --reference /hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_910_1010_taogs_2048_sanitize/render

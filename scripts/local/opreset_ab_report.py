@@ -44,7 +44,7 @@ MAGENTA_TOLERANCE = 0.15   # relative, on the magenta pixel count
 
 def evaluate(render_dir, frames, cameras, workers):
     """Return the per pair metrics of one render directory."""
-    triples = [(f, c) for f in range(frames) for c in range(cameras)]
+    triples = [(f, c) for f in range(frames) for c in cameras]
     chunks = [(render_dir, None, None, triples[i:i + PAIRS_PER_JOB])
               for i in range(0, len(triples), PAIRS_PER_JOB)]
     rows = []
@@ -104,7 +104,8 @@ def main():
     ap.add_argument("--reference", default=None,
                     help="render dir of the already finished reference run")
     ap.add_argument("--frames", type=int, default=10)
-    ap.add_argument("--cameras", type=int, default=32)
+    ap.add_argument("--camera-ids", type=int, nargs="+", default=[2, 3],
+                    help="camera IDs to evaluate; the two cameras the runs render")
     ap.add_argument("--workers", type=int, default=32)
     args = ap.parse_args()
 
@@ -118,7 +119,7 @@ def main():
             print("ERROR: %s render directory %s not found" % (label, path),
                   file=sys.stderr)
             sys.exit(1)
-        results[label] = evaluate(path, args.frames, args.cameras, args.workers)
+        results[label] = evaluate(path, args.frames, args.camera_ids, args.workers)
 
     print(table([(label, results[label]) for label, _ in spec]))
     print()

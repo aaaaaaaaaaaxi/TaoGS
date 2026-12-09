@@ -17,7 +17,9 @@
 #   WORK_NAME        output directory under output/        (required)
 #   SOURCE           the source sequence directory         (required)
 #   FRAME_ST/ED      the source frame range, right-open     (required)
-#   CAMERAS          how many cameras to render             (default 4)
+#   CAMERAS          how many cameras to render, counted from 0
+#                    (only used when RENDER_CAMERAS is not given)
+#   RENDER_CAMERAS   the camera IDs to render, e.g. "2 3"     (default "2 3")
 #   CANVAS_W/H       the prepared canvas                    (default: reuse only)
 #   PRESERVE_ASPECT  "1" to letterbox the source            (required when preparing)
 #   DC_FIX           margin,floor,all or off                (default all)
@@ -70,12 +72,25 @@ if [[ "$FRAMES" -lt 2 ]]; then
   echo "ERROR: the frame range [$FRAME_ST,$FRAME_ED) needs at least two frames" >&2
   exit 1
 fi
+CAMERAS_SET="${CAMERAS+x}"
 CAMERAS="${CAMERAS:-4}"
 CANVAS_W="${CANVAS_W:-}"
 CANVAS_H="${CANVAS_H:-}"
 PRESERVE_ASPECT_SET="${PRESERVE_ASPECT+x}"
 PRESERVE_ASPECT="${PRESERVE_ASPECT:-0}"
 DC_FIX="${DC_FIX:-all}"
+# The cameras the runs are compared on.  Rendering every camera of the
+# sequence costs GPU time that nobody looks at, so the default is two:
+# camera 2 and camera 3.  An explicit RENDER_CAMERAS wins over that; an
+# explicit CAMERAS keeps the old behaviour of rendering the first N.
+RENDER_CAMERAS="${RENDER_CAMERAS:-}"
+if [[ -z "$RENDER_CAMERAS" ]]; then
+  if [[ -n "$CAMERAS_SET" ]]; then
+    RENDER_CAMERAS="$(seq -s' ' 0 $((CAMERAS - 1)))"
+  else
+    RENDER_CAMERAS="2 3"
+  fi
+fi
 OPACITY_RESET="${OPACITY_RESET:-0}"
 REUSE_PREPARED="${REUSE_PREPARED:-}"
 PREPARED_INPLACE="${PREPARED_INPLACE:-0}"
@@ -204,7 +219,7 @@ echo "=== $(date) job=${SLURM_JOB_ID:-local} node=$(hostname) ==="
 # A diagnostic, not a gate: a node without nvidia-smi on the PATH should not
 # abort a twelve hour run.
 nvidia-smi --query-gpu=name,compute_cap,memory.total --format=csv || echo "WARNING: nvidia-smi unavailable on this node"
-echo "source=$SOURCE frames=[$FRAME_ST,$FRAME_ED) cameras=$CAMERAS work=$WORK_NAME"
+echo "source=$SOURCE frames=[$FRAME_ST,$FRAME_ED) render_cameras=[$RENDER_CAMERAS] work=$WORK_NAME"
 echo "DC_FIX=$DC_FIX -> ${DC_FIX_ARGS[*]:-(none)}"
 echo "OPACITY_RESET=$OPACITY_RESET -> ${OPACITY_ARGS[*]:-(none)}"
 
@@ -286,7 +301,7 @@ echo "=== [3/3] 渲染 ==="
 rm -rf "$RENDER"
 "$PYEXE" render.py -m "$RUN" --stage appearance \
   --frame_st 0 --frame_ed "$FRAMES" \
-  --camera_start 0 --camera_end "$CAMERAS" \
+  --camera_ids $RENDER_CAMERAS \
   --output_dir "$RENDER"
 
 echo "=== $(date) 完成 ==="

@@ -61,6 +61,8 @@ def main():
                     metavar="LABEL=RENDER_DIR[LEFT:RIGHT]")
     ap.add_argument("--frames", type=int, default=10)
     ap.add_argument("--cameras", type=int, default=32)
+    ap.add_argument("--camera-ids", type=int, nargs="+", default=None,
+                    help="explicit camera IDs to evaluate (overrides --cameras)")
     ap.add_argument("--per-frame", action="store_true")
     ap.add_argument("--per-camera", action="store_true")
     ap.add_argument("--workers", type=int, default=32)
@@ -73,9 +75,10 @@ def main():
 
     for spec in args.run:
         label, render_dir, left, right = parse_run(spec)
+        cameras = args.camera_ids if args.camera_ids else range(args.cameras)
         triples = [(frame, camera)
                    for frame in range(args.frames)
-                   for camera in range(args.cameras)]
+                   for camera in cameras]
         chunks = [(render_dir, left, right, triples[i:i + PAIRS_PER_JOB])
                   for i in range(0, len(triples), PAIRS_PER_JOB)]
         with ProcessPoolExecutor(max_workers=args.workers) as pool:

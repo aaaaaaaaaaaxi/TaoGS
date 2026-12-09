@@ -73,6 +73,8 @@ def main():
                     metavar="LABEL=RENDER_DIR[LEFT:RIGHT]")
     ap.add_argument("--frames", type=int, default=10)
     ap.add_argument("--cameras", type=int, default=32)
+    ap.add_argument("--camera-ids", type=int, nargs="+", default=None,
+                    help="explicit camera IDs to evaluate (overrides --cameras)")
     ap.add_argument("--per-frame", action="store_true")
     ap.add_argument("--per-camera", action="store_true",
                     help="list the cameras with the worst foreground PSNR")
@@ -85,6 +87,7 @@ def main():
 
     for spec in args.run:
         label, render_dir, left, right = parse_run(spec)
+        cameras = args.camera_ids if args.camera_ids else range(args.cameras)
         full, cont, fgs, cover = [], [], [], []
         mag_total = 0
         px_total = 0
@@ -95,7 +98,7 @@ def main():
 
         for frame in range(args.frames):
             mag_frame = 0
-            for camera in range(args.cameras):
+            for camera in cameras:
                 gp = os.path.join(render_dir, "gt", "%d_%d.png" % (frame, camera))
                 rp = os.path.join(render_dir, "render", "%d_%d.png" % (frame, camera))
                 if not (os.path.exists(gp) and os.path.exists(rp)):
