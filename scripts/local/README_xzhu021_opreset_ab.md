@@ -17,6 +17,27 @@
 账号提交配额也只影响各自：`ntang745` 的 `GrpSubmitJobs = 0` 提交不了作业，
 `xzhu021` 的为空（不限），作业照常提交。
 
+### 环境也由数据侧提供
+
+conda 环境 `taogs` 是**共享的那一份**，在 `ntang745` 那边：
+
+```
+/hpc2hdd/home/ntang745/.conda/envs/taogs        drwxr-s---   组只能读 + 执行
+```
+
+所以本账号**装不了东西进那个环境**（`site-packages` 同样是 `drwxr-s---`），
+环境、依赖、CUDA 扩展的变更都得由数据侧做。三条具体后果：
+
+- **解释器只有这一个**。`conda activate taogs` 在本账号不成立（`~/.conda/envs` 是空的，
+  共享 base 里也没有 `taogs`），所以只能用 `TAOGS_PYTHON=/hpc2hdd/home/ntang745/.conda/envs/taogs/bin/python`。
+  要用自己的环境，得另建并**重新验证**，不能当成同一个环境用。
+- **光栅器是编译好的 `.so`**（`site-packages/diff_gaussian_rasterization/_C.cpython-310-x86_64-linux-gnu.so`，
+  普通安装，不是 editable）。改了 `third_party/diff-gaussian-rasterization-taming` 的 CUDA 代码之后，
+  `scripts/local/build_rasterizer.sh` 要由数据侧重建并装回那个环境——它会 `conda activate taogs`
+  并覆盖 `site-packages` 里的二进制，本账号跑不了。
+- **重建时不能有作业在跑**：appearance 阶段是**另一个** python 进程，它会在中途换掉新的二进制。
+  脚本开头也写了这条警告。
+
 ## 为什么要换账号
 
 `ntang745` 的 Slurm 账号关联被管理员限制了：
