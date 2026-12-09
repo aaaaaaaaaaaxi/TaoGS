@@ -2,6 +2,21 @@
 
 这份文档给 `xzhu021`（或任何第二个账号）使用，命令可以逐条复制粘贴。
 
+## 工作约定（2026-12-09 起）
+
+分工变了：**代码、提交、训练产物全部在 `xzhu021` 自己这边**，原来的账号
+（`ntang745`）只负责提供数据。
+
+| | 在哪 | 说明 |
+|---|---|---|
+| 代码 / 提交 | `/hpc2hdd/home/xzhu021/ZXL/TaoGS` | 本账号的 clone，改动直接 commit 并 push 到 fork |
+| 训练产物 | `~/ZXL/TaoGS/output/<WORK_NAME>/` | `run/`、`render/`、`logs/` 都在这里 |
+| 数据（只读） | `ntang745` 的 prepared、HiFiHuman、conda env、torch.hub 缓存 | 组权限只读共享，那边不再被写 |
+
+所以下面**方案 A 是标准做法**；方案 B（产物写进 `ntang745` 的仓库）不再使用。
+账号提交配额也只影响各自：`ntang745` 的 `GrpSubmitJobs = 0` 提交不了作业，
+`xzhu021` 的为空（不限），作业照常提交。
+
 ## 为什么要换账号
 
 `ntang745` 的 Slurm 账号关联被管理员限制了：
@@ -27,7 +42,7 @@ sacctmgr update assoc where account=root user=ntang745 GrpSubmitJobs=20
 
 | | |
 |---|---|
-| 代码版本 | `ed25be5`（fork/main），两个臂用**同一份**代码 |
+| 代码版本 | `53f80a9`（fork/main），两个臂用**同一份**代码 |
 | 唯一变量 | `--enable_opacity_reset` 开 / 关 |
 | 帧范围 | 源帧 910..919（prepared 的第 0..9 帧），共 10 帧 |
 | 相机 | 32 个 |
@@ -51,14 +66,19 @@ sacctmgr update assoc where account=root user=ntang745 GrpSubmitJobs=20
 家目录 `/hpc2hdd/home/ntang745` 本身是 **`g+x`（仅穿越，不可 `ls`）**，
 所以组内用户只能进入上面这些具体路径，看不到家目录里的其他东西。
 
-## 方案 A（推荐）：克隆仓库到自己的 home
+## 方案 A（标准做法）：克隆仓库到自己的 home
 
-完全独立，不写 `ntang745` 的目录。
+完全独立，不写 `ntang745` 的目录。**本账号已经克隆好了**：
 
 ```bash
-git clone https://github.com/aaaaaaaaaaaxi/TaoGS.git ~/TaoGS
-cd ~/TaoGS
-git log --oneline -1          # 应该是 ed25be5
+cd ~/ZXL/TaoGS
+git log --oneline -1          # 应该是 53f80a9
+```
+
+（下面这行只在换机器时需要）
+
+```bash
+git clone https://github.com/aaaaaaaaaaaxi/TaoGS.git ~/ZXL/TaoGS
 ```
 
 共享的 conda 环境和 `torch.hub` 缓存直接指过去，**不需要自己装环境**：
@@ -74,7 +94,7 @@ export TORCH_HOME=/hpc2hdd/home/ntang745/.cache/torch
 提交第一个臂（关）：
 
 ```bash
-cd ~/TaoGS
+cd ~/ZXL/TaoGS
 WORK=lilang_910_920_opreset_off
 mkdir -p "$PWD/output/$WORK/logs"
 sbatch --parsable --job-name=op910_off --partition=emergency_gpu \
@@ -87,7 +107,7 @@ sbatch --parsable --job-name=op910_off --partition=emergency_gpu \
 提交第二个臂（开）：
 
 ```bash
-cd ~/TaoGS
+cd ~/ZXL/TaoGS
 WORK=lilang_910_920_opreset_on
 mkdir -p "$PWD/output/$WORK/logs"
 sbatch --parsable --job-name=op910_on --partition=emergency_gpu \
@@ -99,34 +119,16 @@ sbatch --parsable --job-name=op910_on --partition=emergency_gpu \
 
 `--export=ALL` 会把上面 `export` 的 `TAOGS_PYTHON` 和 `TORCH_HOME` 一起带进作业。
 
-## 方案 B：直接用 `ntang745` 的仓库
+## 方案 B（已废弃）：直接用 `ntang745` 的仓库
 
-不克隆，训练结果写在 `ntang745` 的 `output/` 里。两个工作目录已经建好并且组可写
-（`drwxrws---` + setgid），`output/` 本身是 `g+x`（仅穿越）。
-
-```bash
-cd /hpc2hdd/home/ntang745/workspace_gaussian/TaoGS
-export TAOGS_PYTHON=/hpc2hdd/home/ntang745/.conda/envs/taogs/bin/python
-export TORCH_HOME=/hpc2hdd/home/ntang745/.cache/torch
-
-REPO=$PWD
-WORK=lilang_910_920_opreset_off
-sbatch --parsable --job-name=op910_off --partition=emergency_gpu \
-  --gres=gpu:a800:1 --nodes=1 --ntasks=1 --cpus-per-task=8 --time=12:00:00 \
-  --output="$REPO/output/$WORK/logs/pipeline_%j.log" \
-  --export=ALL,WORK_NAME=$WORK,FRAME_ST=910,FRAME_ED=920,CAMERAS=32,DC_FIX=all,OPACITY_RESET=0,PREPARED_INPLACE=1,REUSE_PREPARED=$REPO/output/lilang_910_1010_taogs_2048/prepared,SOURCE=/hpc2hdd/home/ntang745/workspace/HiFiHuman/huangmeixi/Video_20260728_344_lilang_new \
-  scripts/local/pipeline_opacity_reset_ab.sh
-```
-
-第二条命令把 `WORK` 换成 `lilang_910_920_opreset_on`、`OPACITY_RESET=1`、
-`--job-name=op910_on`。
-
-方案 B 的输出会落在 `ntang745` 的仓库里，评测时路径同理。
+产物写进 `ntang745` 的 `output/`，与"提交和产物都在本账号"的新分工相违，
+**不再使用**。`ntang745` 那边那两个组可写的目录
+（`output/lilang_910_920_opreset_{off,on}`）留着无害，但不会往里写东西。
 
 ## 评测
 
 ```bash
-cd ~/TaoGS           # 方案 B 则是 cd /hpc2hdd/home/ntang745/workspace_gaussian/TaoGS
+cd ~/ZXL/TaoGS
 $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --workers 32 \
   --run "off=$PWD/output/lilang_910_920_opreset_off/render" \
   --run "on=$PWD/output/lilang_910_920_opreset_on/render"
@@ -146,9 +148,11 @@ $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --worker
    `lilang_910_1010_taogs_2048_sanitize/prepared` 的 `visibility.npz`、
    第 0 帧和第 9 帧的 `00.png` 的 md5 完全相同，帧数也相同（100 帧）。
 2. **off 臂的训练行为与 sanitize run 一致。** sanitize run 跑在 commit `522428b`，
-   本 A/B 跑在 `ed25be5`。这中间的 `train.py` 改动只有两类：写 manifest 的元数据
-   函数，和 `--enable_opacity_reset` 的开关及其调用点。后者全部由
-   `args.enable_opacity_reset` 门控，默认关闭，所以**关臂的行为与 `522428b` 逐字相同**。
+   本 A/B 跑在 `53f80a9`。这中间只动了 `train.py` 和 `scene/gaussian_model.py`：
+   `train.py` 是写 manifest 的元数据函数，和 `--enable_opacity_reset` 的开关及其
+   调用点（后者全部由 `args.enable_opacity_reset` 门控，默认关闭）；
+   `scene/gaussian_model.py` 是 `reset_opacity()` 里的 `_opacity_static` 守卫和返回值
+   （那个 static/dynamic split 从未创建）。所以**关臂的行为与 `522428b` 逐字相同**。
 
 ```bash
 $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --workers 32 \
@@ -158,6 +162,23 @@ $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --worker
 
 两者的 PSNR/品红数应该基本一致（差异只来自随机性和续跑边界）。
 如果差很多，说明两臂的环境不一致，A/B 就不成立，先查这个再往下走。
+
+⚠️ 参照 run 的 `render/` 对 `xzhu021` 是 `Permission denied`（文件 `-rw-------`、
+目录没有组权限）。要比这个参照，得先由 `ntang745` 那边开一次读权限：
+
+```bash
+chmod -R g+rX /hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_910_1010_taogs_2048_sanitize
+```
+
+不解锁也不影响 off vs on 的主对比（两臂在同一 clone、同一份准备图、同一套参数，
+只差开关）；少的是"绝对数值接回旧表"那座桥。
+
+## 本次提交记录（2026-12-09）
+
+| 臂 | job | 节点 | 产物 |
+|---|---|---|---|
+| off（`OPACITY_RESET=0`） | 14424734 | gpu1-11 | `output/lilang_910_920_opreset_off/` |
+| on（`OPACITY_RESET=1`） | 14424735 | gpu1-35 | `output/lilang_910_920_opreset_on/` |
 
 ## 坑
 
@@ -176,6 +197,11 @@ $TAOGS_PYTHON scripts/local/dcfix_eval_fast.py --frames 10 --cameras 32 --worker
   作业结束后内核自动释放，所以续跑不受影响。这条是为了防止
   另一个账号的提交和 `ntang745` 自己的提交写进同一个目录。
 - 登录节点没有 GPU，`nvidia-smi` 会报 command not found；脚本把它当成警告而不是错误。
+- **计算节点的镜像不一定一样**：`gpu1-11` 上没有 `git`，落在那台节点的作业日志里
+  `git commit:` 会是 `unknown`，`run_manifest.json` 的 `code` 字段全是 null。
+  git 在 `train.py` 里只用来写元数据，不影响训练本身；但"两个臂跑的是同一份代码"
+  要靠**有 commit 的那个臂的 manifest** 加上同一个 clone 目录来判断，不能只看
+  没有 commit 的那个臂的 manifest。
 - `GrpSubmitJobs` 的限制随时可能变化，提交前可以先查一眼：
   ```bash
   sacctmgr -n show assoc where user=xzhu021 format=Account,User,QOS,GrpSubmitJobs
