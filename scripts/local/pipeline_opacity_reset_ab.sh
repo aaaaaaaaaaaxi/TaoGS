@@ -320,6 +320,16 @@ rm -rf "$RENDER"
   --camera_ids $RENDER_CAMERAS \
   --output_dir "$RENDER"
 
+# ---------------------------------------------------------------- 4. video
+# The video of a run belongs next to the frames it was made of, so it is
+# written into the render directory itself.  One video per rendered camera.
+echo "=== [4/4] 视频 ==="
+for cam in $RENDER_CAMERAS; do
+  "$PYEXE" scripts/local/make_preview.py --render-dir "$RENDER/render" --out "$RENDER" \
+    --video-frames 0 "$FRAMES" --video-camera "$cam" --fps 10 2>&1 | grep -a "^video:" || true
+done
+ls "$RENDER"/*.mp4 2>/dev/null || true
+
 echo "=== $(date) 完成 ==="
 ls "$RENDER/render" | head -5 || true
 echo "输出目录: $RENDER"
