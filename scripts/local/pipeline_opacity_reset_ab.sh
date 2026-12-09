@@ -23,6 +23,8 @@
 #   CANVAS_W/H       the prepared canvas                    (default: reuse only)
 #   PRESERVE_ASPECT  "1" to letterbox the source            (required when preparing)
 #   DC_FIX           margin,floor,all or off                (default all)
+#   DC_MARGIN        the value of --first_frame_color_margin (default 0.01)
+#   DC_FLOOR         the value of --dc_floor_projection      (default 0.01)
 #   OPACITY_RESET    "1" to add --enable_opacity_reset      (default 0)
 #   REUSE_PREPARED   an existing prepared/ to copy          (default: prepare)
 #   PREPARED_INPLACE "1" to read REUSE_PREPARED in place    (default 0)
@@ -79,6 +81,10 @@ CANVAS_H="${CANVAS_H:-}"
 PRESERVE_ASPECT_SET="${PRESERVE_ASPECT+x}"
 PRESERVE_ASPECT="${PRESERVE_ASPECT:-0}"
 DC_FIX="${DC_FIX:-all}"
+# The two margins can be set on their own, so that one of them can be swept
+# without touching the other.  DC_FIX still decides which of them are on.
+DC_MARGIN="${DC_MARGIN:-0.01}"
+DC_FLOOR="${DC_FLOOR:-0.01}"
 # The cameras the runs are compared on.  Rendering every camera of the
 # sequence costs GPU time that nobody looks at, so the default is two:
 # camera 2 and camera 3.  An explicit RENDER_CAMERAS wins over that; an
@@ -147,10 +153,10 @@ last_ckt() {
 # opacity reset is the only thing that differs.
 DC_FIX_ARGS=()
 case ",$DC_FIX," in
-  *,all,*|*,margin,*) DC_FIX_ARGS+=(--first_frame_color_margin 0.01) ;;
+  *,all,*|*,margin,*) DC_FIX_ARGS+=(--first_frame_color_margin "$DC_MARGIN") ;;
 esac
 case ",$DC_FIX," in
-  *,all,*|*,floor,*)  DC_FIX_ARGS+=(--dc_floor_projection 0.01) ;;
+  *,all,*|*,floor,*)  DC_FIX_ARGS+=(--dc_floor_projection "$DC_FLOOR") ;;
 esac
 OPACITY_ARGS=()
 if [[ "$OPACITY_RESET" == "1" ]]; then
@@ -173,13 +179,22 @@ if [[ "$OPACITY_RESET" == "1" ]]; then EXPECT_RESET="true"; fi
 # and is safe to continue.
 ARM_FILE="$WORK/ab_arm.txt"
 if [[ -f "$ARM_FILE" ]]; then
-  HAVE_ARM="$(cat "$ARM_FILE")"
+  HAVE_ARM="$(grep -m1 '^opacity_reset=' "$ARM_FILE" || true)"
+  HAVE_FLOOR="$(grep -m1 '^dc_floor=' "$ARM_FILE" || true)"
   if [[ "$HAVE_ARM" != "opacity_reset=$EXPECT_RESET" ]]; then
     echo "ERROR: $WORK was started as [$HAVE_ARM] but this run is [opacity_reset=$EXPECT_RESET]" >&2
     echo "       the two arms of the A/B must use different WORK_NAME values" >&2
     exit 1
   fi
-  echo "resume: $WORK was started as [$HAVE_ARM]"
+  # The margin is part of the arm as well: a run that was started with one
+  # value must not be continued with another, or the two halves of the model
+  # were trained differently.
+  if [[ -n "$HAVE_FLOOR" && "$HAVE_FLOOR" != "dc_floor=$DC_FLOOR" ]]; then
+    echo "ERROR: $WORK was started with [$HAVE_FLOOR] but this run uses [dc_floor=$DC_FLOOR]" >&2
+    echo "       a run must not be continued with a different DC floor" >&2
+    exit 1
+  fi
+  echo "resume: $WORK was started as [$HAVE_ARM ${HAVE_FLOOR}]"
 fi
 if [[ -f "$RUN/run_manifest.json" ]]; then
   HAVE_RESET="$("$PYEXE" - "$RUN/run_manifest.json" <<'PY'
@@ -201,6 +216,7 @@ PY
 fi
 mkdir -p "$WORK"
 echo "opacity_reset=$EXPECT_RESET" > "$ARM_FILE"
+echo "dc_floor=$DC_FLOOR" >> "$ARM_FILE"
 
 # Two jobs writing the same run directory would interleave their
 # checkpoints and produce a model that is neither arm.  The arm check
