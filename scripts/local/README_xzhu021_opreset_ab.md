@@ -266,6 +266,14 @@ frame 6 涨 320、frame 9 涨 1,226。
 
 - `DC_FIX` 只能是 `all` / `margin` / `floor` 之一。`margin,floor` 这种写法会被
   `--export` 的逗号切坏。
+- **重新提交作业时必须显式带上 `TAOGS_PYTHON` 和 `TORCH_HOME`。** 脚本在
+  `TAOGS_PYTHON` 为空时会回退到 `conda activate taogs`，而那个环境在
+  `ntang745` 那边，这个账号根本没有 → 作业在 **2 秒**后就以
+  `EnvironmentNameNotFound: Could not find conda environment: taogs` 挂掉。
+  `--export=ALL` 只带**当前 shell** 的环境，所以 `export` 过再提交才算数，
+  换个终端或者让别的会话代提就会漏掉。`TORCH_HOME` 同理：RoMa 的权重在
+  `ntang745` 的 torch.hub 缓存里，漏了会去下载，而计算节点大概率没有外网。
+  一次性提交可以用 `--export=ALL,TAOGS_PYTHON=...,TORCH_HOME=...,...` 写死。
 - `PREPARED_INPLACE=1` 时训练只读地复用准备图，不会重新跑 CoTracker 预处理，
   也就**不需要** `third_party/co-tracker`（它没进 git，克隆的仓库里没有）。
   预处理重跑会因为元数据不一致而报错。
