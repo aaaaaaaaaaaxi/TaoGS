@@ -25,6 +25,11 @@ from tqdm import tqdm
 from rich.console import Console
 CONSOLE = Console(width=120)
 
+# The colour every EDGS seed starts from when the grey initialisation is on.
+# It is a middle grey in the 0..1 RGB units that the renderer works in, so it
+# sits away from the rasteriser's clamp in every channel.
+INIT_COLOR_GRAY = 0.5
+
 
 def pairwise_distances(matrix):
     """
@@ -570,7 +575,7 @@ def select_best_keypoints_list(
     return NNs_triangulated_points_selected, NNs_errors_proj
 
 
-def init_gaussians_with_corr(gaussians, viewpoint_stack, cfg, device, verbose = False, roma_model=None, mask=None, return_new_data=False, pair_filter=None):
+def init_gaussians_with_corr(gaussians, viewpoint_stack, cfg, device, verbose = False, roma_model=None, mask=None, return_new_data=False, pair_filter=None, init_color_gray=False):
     """
     For a given input gaussians and a scene we instantiate a RoMa model(change to indoors if necessary) and process scene
     training frames to extract correspondences. Those are used to initialize gaussians
@@ -578,6 +583,10 @@ def init_gaussians_with_corr(gaussians, viewpoint_stack, cfg, device, verbose = 
         gaussians: object gaussians of the class GaussianModel that we need to enrich with gaussians.
         scene: object of the Scene class.
         cfg: configuration. Use init_wC
+        init_color_gray: start every seed from a neutral grey instead of the
+            colour of the source pixel.  The colour of the source pixel is
+            what puts a seed on the rasteriser's clamp in the first place, so
+            a grey start removes that from the beginning.
     Returns:
         gaussians: inplace transforms object gaussians of the class GaussianModel.
 
@@ -776,7 +785,23 @@ def init_gaussians_with_corr(gaussians, viewpoint_stack, cfg, device, verbose = 
             all_new_xyz.append(new_xyz)  # seeked_splats
             NNs_triangulated_points_selected_proj_errors = NNs_triangulated_points_selected_proj_errors[valid_mask]
             N = new_xyz.shape[0]
-            all_new_features_dc.append(RGB2SH(torch.tensor(kptsA_color.astype(np.float32) / 255.)).unsqueeze(1))
+            if init_color_gray:
+                # A neutral grey start.  The colour of the source pixel is
+                # what puts a seed on the rasteriser's clamp: on the
+                # saturated red garment the green channel of the source is
+                # exactly zero, and ``RGB2SH(0)`` is exactly the value the
+                # rasteriser clamps at.  A seed that starts on the clamp
+                # gets a zero gradient in that channel and can never leave
+                # it.  A grey start is away from the clamp in every channel,
+                # so every channel keeps its gradient.
+                seed_dc = RGB2SH(
+                    torch.full((N, 3), INIT_COLOR_GRAY, dtype=torch.float32)
+                ).unsqueeze(1)
+            else:
+                seed_dc = RGB2SH(
+                    torch.tensor(kptsA_color.astype(np.float32) / 255.)
+                ).unsqueeze(1)
+            all_new_features_dc.append(seed_dc)
             all_new_features_rest.append(torch.stack([default_features_rest * 0.] * N, dim=0))
             all_new_opacities.append(torch.stack([default_opacity] * N, dim=0) * 0. )
 

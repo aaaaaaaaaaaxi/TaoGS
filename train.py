@@ -449,6 +449,7 @@ def training_motion(dataset, opt, pipe, lossp, testing_iterations, saving_iterat
             roma_model=tp.roma_model,
             mask=edgs_mask,
             return_new_data=True,
+            init_color_gray=args.init_color_gray,
         )
         if edgs_data is None or edgs_data["new_xyz"].shape[0] == 0:
             raise RuntimeError("EDGS first-frame initialization produced no valid points")
@@ -1213,6 +1214,19 @@ if __name__ == "__main__":
              "magenta, so this removes that creation path.  The opacity is "
              "still divided across the children, so the children do not also "
              "inherit the full opacity of their parent.  Off by default.",
+    )
+
+    parser.add_argument(
+        "--init_color_gray",
+        action="store_true",
+        help="start every EDGS seed from a neutral grey instead of the colour "
+             "of the source pixel it was found on.  The source pixel is what "
+             "puts a seed on the rasteriser's clamp in the first place: on the "
+             "saturated red garment the green channel of the source is "
+             "exactly zero, and the rasteriser zeroes the gradient of a "
+             "clamped channel, so that channel is dead for the whole "
+             "training.  A grey start is away from the clamp in every "
+             "channel.  Off by default.",
     )
 
     args = parser.parse_args(sys.argv[1:])

@@ -28,6 +28,9 @@
 #   OPACITY_RESET    "1" to add --enable_opacity_reset      (default 0)
 #   CHILD_COLOR_FROM_PARENT
 #                    "1" to add --densify_child_color_parent (default 0)
+#   INIT_COLOR_GRAY "1" to add --init_color_gray, which starts every EDGS
+#                    seed from a neutral grey instead of the colour of the
+#                    source pixel (default 0)
 #   REUSE_PREPARED   an existing prepared/ to copy          (default: prepare)
 #   PREPARED_INPLACE "1" to read REUSE_PREPARED in place    (default 0)
 #   TAOGS_PYTHON     an interpreter to use instead of activating the "taogs"
@@ -101,6 +104,9 @@ if [[ -z "$RENDER_CAMERAS" ]]; then
 fi
 OPACITY_RESET="${OPACITY_RESET:-0}"
 CHILD_COLOR_FROM_PARENT="${CHILD_COLOR_FROM_PARENT:-0}"
+# The colour every EDGS seed starts from: the colour of the source pixel by
+# default, a neutral grey with INIT_COLOR_GRAY=1.
+INIT_COLOR_GRAY="${INIT_COLOR_GRAY:-0}"
 REUSE_PREPARED="${REUSE_PREPARED:-}"
 PREPARED_INPLACE="${PREPARED_INPLACE:-0}"
 
@@ -169,8 +175,14 @@ CHILD_ARGS=()
 if [[ "$CHILD_COLOR_FROM_PARENT" == "1" ]]; then
   CHILD_ARGS+=(--densify_child_color_parent)
 fi
+GRAY_ARGS=()
+if [[ "$INIT_COLOR_GRAY" == "1" ]]; then
+  GRAY_ARGS+=(--init_color_gray)
+fi
 EXPECT_RESET="false"
 if [[ "$OPACITY_RESET" == "1" ]]; then EXPECT_RESET="true"; fi
+EXPECT_GRAY="false"
+if [[ "$INIT_COLOR_GRAY" == "1" ]]; then EXPECT_GRAY="true"; fi
 
 # ---------------------------------------------------------------- the arm check
 # The two arms of the A/B must not share a run directory.  If they did, the
@@ -188,6 +200,7 @@ ARM_FILE="$WORK/ab_arm.txt"
 if [[ -f "$ARM_FILE" ]]; then
   HAVE_ARM="$(grep -m1 '^opacity_reset=' "$ARM_FILE" || true)"
   HAVE_FLOOR="$(grep -m1 '^dc_floor=' "$ARM_FILE" || true)"
+  HAVE_GRAY="$(grep -m1 '^init_color_gray=' "$ARM_FILE" || true)"
   if [[ "$HAVE_ARM" != "opacity_reset=$EXPECT_RESET" ]]; then
     echo "ERROR: $WORK was started as [$HAVE_ARM] but this run is [opacity_reset=$EXPECT_RESET]" >&2
     echo "       the two arms of the A/B must use different WORK_NAME values" >&2
@@ -201,7 +214,15 @@ if [[ -f "$ARM_FILE" ]]; then
     echo "       a run must not be continued with a different DC floor" >&2
     exit 1
   fi
-  echo "resume: $WORK was started as [$HAVE_ARM ${HAVE_FLOOR}]"
+  # The colour the seeds start from is part of the arm too: a run started
+  # with the source pixel colour and one continued with a grey start would
+  # be two different models in the same directory.
+  if [[ -n "$HAVE_GRAY" && "$HAVE_GRAY" != "init_color_gray=$EXPECT_GRAY" ]]; then
+    echo "ERROR: $WORK was started with [$HAVE_GRAY] but this run uses [init_color_gray=$EXPECT_GRAY]" >&2
+    echo "       a run must not be continued with a different seed colour" >&2
+    exit 1
+  fi
+  echo "resume: $WORK was started as [$HAVE_ARM ${HAVE_FLOOR} ${HAVE_GRAY}]"
 fi
 if [[ -f "$RUN/run_manifest.json" ]]; then
   HAVE_RESET="$("$PYEXE" - "$RUN/run_manifest.json" <<'PY'
@@ -224,6 +245,7 @@ fi
 mkdir -p "$WORK"
 echo "opacity_reset=$EXPECT_RESET" > "$ARM_FILE"
 echo "dc_floor=$DC_FLOOR" >> "$ARM_FILE"
+echo "init_color_gray=$EXPECT_GRAY" >> "$ARM_FILE"
 
 # Two jobs writing the same run directory would interleave their
 # checkpoints and produce a model that is neither arm.  The arm check
@@ -246,6 +268,7 @@ echo "source=$SOURCE frames=[$FRAME_ST,$FRAME_ED) render_cameras=[$RENDER_CAMERA
 echo "DC_FIX=$DC_FIX -> ${DC_FIX_ARGS[*]:-(none)}"
 echo "OPACITY_RESET=$OPACITY_RESET -> ${OPACITY_ARGS[*]:-(none)}"
 echo "CHILD_COLOR_FROM_PARENT=$CHILD_COLOR_FROM_PARENT -> ${CHILD_ARGS[*]:-(none)}"
+echo "INIT_COLOR_GRAY=$INIT_COLOR_GRAY -> ${GRAY_ARGS[*]:-(none)}"
 
 # ---------------------------------------------------------------- 1. preprocess
 if [[ -d "$PREPARED/image_white" ]]; then
@@ -300,7 +323,7 @@ if [[ "$MSKIP" -lt $((FRAMES - 1)) ]]; then
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
     --parallel_load --skip_frame "$MSKIP" \
-    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}"
+    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}" "${GRAY_ARGS[@]}"
 else
   echo "=== [2/3] 运动阶段已完成，跳过 ==="
 fi
@@ -313,7 +336,7 @@ if [[ "$ASKIP" -lt $((FRAMES - 1)) ]]; then
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
     --parallel_load --skip_frame "$ASKIP" \
-    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}"
+    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}" "${GRAY_ARGS[@]}"
 else
   echo "=== [2/3] 外观阶段已完成，跳过 ==="
 fi
