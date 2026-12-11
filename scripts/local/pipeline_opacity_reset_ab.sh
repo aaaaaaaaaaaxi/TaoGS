@@ -31,6 +31,8 @@
 #   INIT_COLOR_GRAY "1" to add --init_color_gray, which starts every EDGS
 #                    seed from a neutral grey instead of the colour of the
 #                    source pixel (default 0)
+#   POINTS           the number of points the model keeps; empty scales the
+#                    budget with the canvas (default), a number pins it
 #   REUSE_PREPARED   an existing prepared/ to copy          (default: prepare)
 #   PREPARED_INPLACE "1" to read REUSE_PREPARED in place    (default 0)
 #   TAOGS_PYTHON     an interpreter to use instead of activating the "taogs"
@@ -107,6 +109,9 @@ CHILD_COLOR_FROM_PARENT="${CHILD_COLOR_FROM_PARENT:-0}"
 # The colour every EDGS seed starts from: the colour of the source pixel by
 # default, a neutral grey with INIT_COLOR_GRAY=1.
 INIT_COLOR_GRAY="${INIT_COLOR_GRAY:-0}"
+# The number of points the model keeps.  Empty scales the budget with the
+# canvas of the prepared dataset; a number pins it.
+POINTS="${POINTS:-}"
 REUSE_PREPARED="${REUSE_PREPARED:-}"
 PREPARED_INPLACE="${PREPARED_INPLACE:-0}"
 
@@ -179,6 +184,15 @@ GRAY_ARGS=()
 if [[ "$INIT_COLOR_GRAY" == "1" ]]; then
   GRAY_ARGS+=(--init_color_gray)
 fi
+# The point budget.  Left empty, train.py scales the 20000-point budget of
+# the reference 1920x1080 canvas with the content box of the prepared
+# dataset.  A number here replaces that: the EDGS seeds are FPS-sampled to
+# that count and the motion stage converges to it, so the model keeps the
+# same number of points whatever the canvas is.
+POINT_ARGS=()
+if [[ -n "$POINTS" ]]; then
+  POINT_ARGS+=(--edgs_fps_target_points "$POINTS" --densify_target_points "$POINTS")
+fi
 EXPECT_RESET="false"
 if [[ "$OPACITY_RESET" == "1" ]]; then EXPECT_RESET="true"; fi
 EXPECT_GRAY="false"
@@ -222,7 +236,15 @@ if [[ -f "$ARM_FILE" ]]; then
     echo "       a run must not be continued with a different seed colour" >&2
     exit 1
   fi
-  echo "resume: $WORK was started as [$HAVE_ARM ${HAVE_FLOOR} ${HAVE_GRAY}]"
+  # The number of points is part of the arm too: a run started with one
+  # budget and continued with another is two different models.
+  HAVE_POINTS="$(grep -m1 '^points=' "$ARM_FILE" || true)"
+  if [[ -n "$HAVE_POINTS" && "$HAVE_POINTS" != "points=${POINTS:-auto}" ]]; then
+    echo "ERROR: $WORK was started with [$HAVE_POINTS] but this run uses [points=${POINTS:-auto}]" >&2
+    echo "       a run must not be continued with a different point budget" >&2
+    exit 1
+  fi
+  echo "resume: $WORK was started as [$HAVE_ARM ${HAVE_FLOOR} ${HAVE_GRAY} ${HAVE_POINTS}]"
 fi
 if [[ -f "$RUN/run_manifest.json" ]]; then
   HAVE_RESET="$("$PYEXE" - "$RUN/run_manifest.json" <<'PY'
@@ -246,6 +268,7 @@ mkdir -p "$WORK"
 echo "opacity_reset=$EXPECT_RESET" > "$ARM_FILE"
 echo "dc_floor=$DC_FLOOR" >> "$ARM_FILE"
 echo "init_color_gray=$EXPECT_GRAY" >> "$ARM_FILE"
+echo "points=${POINTS:-auto}" >> "$ARM_FILE"
 
 # Two jobs writing the same run directory would interleave their
 # checkpoints and produce a model that is neither arm.  The arm check
@@ -269,6 +292,7 @@ echo "DC_FIX=$DC_FIX -> ${DC_FIX_ARGS[*]:-(none)}"
 echo "OPACITY_RESET=$OPACITY_RESET -> ${OPACITY_ARGS[*]:-(none)}"
 echo "CHILD_COLOR_FROM_PARENT=$CHILD_COLOR_FROM_PARENT -> ${CHILD_ARGS[*]:-(none)}"
 echo "INIT_COLOR_GRAY=$INIT_COLOR_GRAY -> ${GRAY_ARGS[*]:-(none)}"
+echo "POINTS=${POINTS:-auto} -> ${POINT_ARGS[*]:-(auto)}"
 
 # ---------------------------------------------------------------- 1. preprocess
 if [[ -d "$PREPARED/image_white" ]]; then
@@ -323,7 +347,7 @@ if [[ "$MSKIP" -lt $((FRAMES - 1)) ]]; then
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
     --parallel_load --skip_frame "$MSKIP" \
-    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}" "${GRAY_ARGS[@]}"
+    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}" "${GRAY_ARGS[@]}" "${POINT_ARGS[@]}"
 else
   echo "=== [2/3] 运动阶段已完成，跳过 ==="
 fi
@@ -336,7 +360,7 @@ if [[ "$ASKIP" -lt $((FRAMES - 1)) ]]; then
     --frame_st 0 --frame_ed "$FRAMES" \
     --flow_path "$PREPARED/visibility.npz" \
     --parallel_load --skip_frame "$ASKIP" \
-    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}" "${GRAY_ARGS[@]}"
+    "${DC_FIX_ARGS[@]}" "${OPACITY_ARGS[@]}" "${CHILD_ARGS[@]}" "${GRAY_ARGS[@]}" "${POINT_ARGS[@]}"
 else
   echo "=== [2/3] 外观阶段已完成，跳过 ==="
 fi
