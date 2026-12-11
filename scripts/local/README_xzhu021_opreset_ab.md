@@ -287,6 +287,36 @@ frame 6 涨 320、frame 9 涨 1,226。
 0.16 把 frame 9 从 1,472 压到 393、frame 2 从 1,606 压到 497，但 frame 1 几乎没动
 （6,016）。**frame 1 的品红不是 floor 能压掉的**——那一帧的绿通道本来就高过门槛。
 
+## 点数预算：`POINTS` 的三种写法（2026-12-10）
+
+点数买的是像素不是点，所以点数不是常数，是跟着画布走的：参考画布 1920x1080 上
+20000 点，换到 2048x1500 的画布（内容框 2048x1500 vs 参考的 1475x1080，面积比
+1.9284）就该是 38569 点。流水线的 `POINTS` 现在有三种写法：
+
+| `POINTS` | 含义 | 这份准备图上算出来的数 | 传给 train.py 的开关 |
+|---|---|---|---|
+| 空 / `auto` | 20000 点按内容框缩放 | **38569** | 不传，train.py 自己按同一套函数算 |
+| `base:N` | 同上，但基准是 N | `base:30000` → **57853** | `--point_budget_base 30000` |
+| `N` | 固定 N 点，不管画布 | `20000` → **20000** | `--edgs_fps_target_points 20000 --densify_target_points 20000` |
+
+写 `base:N` 而不是直接把缩放后的数写死，是为了让 train.py 保留"这个预算是按画布
+算出来的"这件事：它知道预算是自动来的，种子不够时才会退而保留全部种子，而不是
+当成一个硬指标。
+
+三处数字是一致的，因为走的是同一个函数：
+- `utils/point_budget.py:resolve_point_budget()` 是唯一的算法；
+- train.py 的 `resolve_auto_point_budget()` 和流水线的
+  `scripts/local/resolve_point_budget.py` 都调它，读的是同一个
+  `image_white/transforms.json`；
+- 流水线把算出来的数写进 `ab_arm.txt` 的 `points_resolved=`，训练结束后再和
+  `run_manifest.json` 里的 `point_budget` 对一次，对不上会打 WARNING。
+
+自动那档的数是**预处理之后**才算得出来的（要读准备图的画布），所以它出现在
+流水线日志的 `[1/3]` 之后，而不是脚本开头。
+
+续跑保护也跟着变严了：同一个 run 目录，`points=` 请求不同直接退出；请求相同
+但算出来的 `points_resolved` 不同（比如准备图换了画布）也退出。
+
 ## 坑
 
 - `DC_FIX` 只能是 `all` / `margin` / `floor` 之一。`margin,floor` 这种写法会被

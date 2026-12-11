@@ -36,7 +36,7 @@ from utils.point_budget import (
     AUTO_TARGET_POINTS,
     BASE_TARGET_POINTS,
     read_canvas_geometry,
-    scaled_target_points,
+    resolve_point_budget,
 )
 CONSOLE = Console(width=120)
 
@@ -284,12 +284,17 @@ def resolve_auto_point_budget(args):
     its behaviour.  A dataset that carries no canvas geometry (one prepared
     before this key existed, or a plain COLMAP scene) falls back to the base
     budget of the reference canvas.
+
+    ``--point_budget_base`` is the budget of the reference canvas the scaling
+    starts from; it defaults to 20000 points and only matters when one of the
+    two switches is left at the AUTO sentinel.
     """
     requested_densify = int(args.densify_target_points)
     requested_fps = int(args.edgs_fps_target_points)
+    base_points = int(getattr(args, "point_budget_base", BASE_TARGET_POINTS) or BASE_TARGET_POINTS)
     automatic = (requested_densify == AUTO_TARGET_POINTS
                  or requested_fps == AUTO_TARGET_POINTS)
-    budget = {"mode": "explicit", "base_points": BASE_TARGET_POINTS,
+    budget = {"mode": "explicit", "base_points": base_points,
               "densify_target_points": requested_densify,
               "edgs_fps_target_points": requested_fps}
     if automatic:
@@ -298,24 +303,22 @@ def resolve_auto_point_budget(args):
         if geometry is None:
             CONSOLE.log(
                 "[point budget] the dataset carries no canvas geometry, so the base "
-                "budget of %d points is used" % BASE_TARGET_POINTS)
+                "budget of %d points is used" % base_points)
             if requested_densify == AUTO_TARGET_POINTS:
-                args.densify_target_points = BASE_TARGET_POINTS
+                args.densify_target_points = base_points
             if requested_fps == AUTO_TARGET_POINTS:
-                args.edgs_fps_target_points = BASE_TARGET_POINTS
-            budget = {"mode": "base", "base_points": BASE_TARGET_POINTS,
+                args.edgs_fps_target_points = base_points
+            budget = {"mode": "base", "base_points": base_points,
                       "densify_target_points": int(args.densify_target_points),
                       "edgs_fps_target_points": int(args.edgs_fps_target_points)}
         else:
             content = geometry["content_size"]
             reference = geometry["reference_content_size"]
             if requested_densify == AUTO_TARGET_POINTS:
-                args.densify_target_points = scaled_target_points(
-                    BASE_TARGET_POINTS, content, reference)
+                args.densify_target_points = resolve_point_budget(base_points, geometry)
             if requested_fps == AUTO_TARGET_POINTS:
-                args.edgs_fps_target_points = scaled_target_points(
-                    BASE_TARGET_POINTS, content, reference)
-            budget = {"mode": "auto", "base_points": BASE_TARGET_POINTS,
+                args.edgs_fps_target_points = resolve_point_budget(base_points, geometry)
+            budget = {"mode": "auto", "base_points": base_points,
                       "content_size": content, "reference_content_size": reference,
                       "densify_target_points": int(args.densify_target_points),
                       "edgs_fps_target_points": int(args.edgs_fps_target_points)}
@@ -1119,6 +1122,15 @@ if __name__ == "__main__":
              "points it needs to cover the same subject area.",
     )
     parser.add_argument("--densify_target_tolerance", type=float, default=0.0)
+    parser.add_argument(
+        "--point_budget_base",
+        type=int,
+        default=BASE_TARGET_POINTS,
+        help="point budget of the reference 1920x1080 canvas, the number the "
+             "automatic budget is scaled from (default %d).  It only matters "
+             "while --densify_target_points and --edgs_fps_target_points are "
+             "left at their automatic default." % BASE_TARGET_POINTS,
+    )
     parser.add_argument("--densify_min_opacity", type=float, default=0.2)
     parser.add_argument(
         "--densify_max_screen_size",
@@ -1232,6 +1244,8 @@ if __name__ == "__main__":
     args = parser.parse_args(sys.argv[1:])
     if not 0.0 <= args.motion_locked_grad_scale <= 1.0:
         parser.error("--motion_locked_grad_scale must be finite and in [0,1]")
+    if args.point_budget_base < 1:
+        parser.error("--point_budget_base must be a positive point count")
     resolve_auto_point_budget(args)
     args.save_iterations.append(args.iterations)
     requested_model_path = args.model_path

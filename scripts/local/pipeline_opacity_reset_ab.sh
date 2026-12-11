@@ -31,8 +31,16 @@
 #   INIT_COLOR_GRAY "1" to add --init_color_gray, which starts every EDGS
 #                    seed from a neutral grey instead of the colour of the
 #                    source pixel (default 0)
-#   POINTS           the number of points the model keeps; empty scales the
-#                    budget with the canvas (default), a number pins it
+#   POINTS           how many points the model keeps.  Three ways to ask:
+#                      (empty) or "auto"
+#                          scale the 20000-point budget of the reference
+#                          1920x1080 canvas with the content box of the
+#                          prepared dataset (default)
+#                      "base:N"
+#                          the same, but from a budget of N points on the
+#                          reference canvas
+#                      "N"
+#                          exactly N points, whatever the canvas is
 #   REUSE_PREPARED   an existing prepared/ to copy          (default: prepare)
 #   PREPARED_INPLACE "1" to read REUSE_PREPARED in place    (default 0)
 #   TAOGS_PYTHON     an interpreter to use instead of activating the "taogs"
@@ -109,9 +117,36 @@ CHILD_COLOR_FROM_PARENT="${CHILD_COLOR_FROM_PARENT:-0}"
 # The colour every EDGS seed starts from: the colour of the source pixel by
 # default, a neutral grey with INIT_COLOR_GRAY=1.
 INIT_COLOR_GRAY="${INIT_COLOR_GRAY:-0}"
-# The number of points the model keeps.  Empty scales the budget with the
-# canvas of the prepared dataset; a number pins it.
-POINTS="${POINTS:-}"
+# The number of points the model keeps.  Three ways to ask for one:
+#   auto     the 20000-point budget of the reference 1920x1080 canvas, scaled
+#            with the content box of the prepared dataset
+#   base:N   the same, but from a budget of N points on the reference canvas
+#   N        exactly N points, whatever the canvas is
+# The number the automatic modes come to is worked out after the dataset has
+# been prepared, because it depends on the canvas of the prepared dataset.
+POINTS="${POINTS:-auto}"
+POINTS_MODE="auto"
+POINTS_VALUE=""
+case "$POINTS" in
+  auto)
+    POINTS_MODE="auto"
+    ;;
+  base:*)
+    POINTS_MODE="base"
+    POINTS_VALUE="${POINTS#base:}"
+    ;;
+  *)
+    POINTS_MODE="fixed"
+    POINTS_VALUE="$POINTS"
+    ;;
+esac
+if [[ "$POINTS_MODE" != "auto" ]]; then
+  if ! [[ "$POINTS_VALUE" =~ ^[0-9]+$ ]] || [[ "$POINTS_VALUE" -lt 1 ]]; then
+    echo "ERROR: POINTS=$POINTS is not a point count" >&2
+    echo "       use a number (20000), base:N (base:20000) or auto" >&2
+    exit 1
+  fi
+fi
 REUSE_PREPARED="${REUSE_PREPARED:-}"
 PREPARED_INPLACE="${PREPARED_INPLACE:-0}"
 
@@ -184,15 +219,11 @@ GRAY_ARGS=()
 if [[ "$INIT_COLOR_GRAY" == "1" ]]; then
   GRAY_ARGS+=(--init_color_gray)
 fi
-# The point budget.  Left empty, train.py scales the 20000-point budget of
-# the reference 1920x1080 canvas with the content box of the prepared
-# dataset.  A number here replaces that: the EDGS seeds are FPS-sampled to
-# that count and the motion stage converges to it, so the model keeps the
-# same number of points whatever the canvas is.
+# The point budget is resolved further down, once the prepared dataset is
+# there: the automatic modes depend on the canvas of the prepared dataset,
+# which does not exist yet.
 POINT_ARGS=()
-if [[ -n "$POINTS" ]]; then
-  POINT_ARGS+=(--edgs_fps_target_points "$POINTS" --densify_target_points "$POINTS")
-fi
+RESOLVED_POINTS=""
 EXPECT_RESET="false"
 if [[ "$OPACITY_RESET" == "1" ]]; then EXPECT_RESET="true"; fi
 EXPECT_GRAY="false"
@@ -211,6 +242,7 @@ if [[ "$INIT_COLOR_GRAY" == "1" ]]; then EXPECT_GRAY="true"; fi
 # directory can be compared; a directory without one holds no checkpoint yet
 # and is safe to continue.
 ARM_FILE="$WORK/ab_arm.txt"
+HAVE_POINTS_RESOLVED=""
 if [[ -f "$ARM_FILE" ]]; then
   HAVE_ARM="$(grep -m1 '^opacity_reset=' "$ARM_FILE" || true)"
   HAVE_FLOOR="$(grep -m1 '^dc_floor=' "$ARM_FILE" || true)"
@@ -239,11 +271,15 @@ if [[ -f "$ARM_FILE" ]]; then
   # The number of points is part of the arm too: a run started with one
   # budget and continued with another is two different models.
   HAVE_POINTS="$(grep -m1 '^points=' "$ARM_FILE" || true)"
-  if [[ -n "$HAVE_POINTS" && "$HAVE_POINTS" != "points=${POINTS:-auto}" ]]; then
-    echo "ERROR: $WORK was started with [$HAVE_POINTS] but this run uses [points=${POINTS:-auto}]" >&2
+  if [[ -n "$HAVE_POINTS" && "$HAVE_POINTS" != "points=$POINTS" ]]; then
+    echo "ERROR: $WORK was started with [$HAVE_POINTS] but this run uses [points=$POINTS]" >&2
     echo "       a run must not be continued with a different point budget" >&2
     exit 1
   fi
+  # The budget the automatic modes came to is kept as well.  It is compared
+  # once the dataset is prepared and the number is worked out again, because
+  # that is the first moment the number is known.
+  HAVE_POINTS_RESOLVED="$(grep -m1 '^points_resolved=' "$ARM_FILE" || true)"
   echo "resume: $WORK was started as [$HAVE_ARM ${HAVE_FLOOR} ${HAVE_GRAY} ${HAVE_POINTS}]"
 fi
 if [[ -f "$RUN/run_manifest.json" ]]; then
@@ -268,7 +304,8 @@ mkdir -p "$WORK"
 echo "opacity_reset=$EXPECT_RESET" > "$ARM_FILE"
 echo "dc_floor=$DC_FLOOR" >> "$ARM_FILE"
 echo "init_color_gray=$EXPECT_GRAY" >> "$ARM_FILE"
-echo "points=${POINTS:-auto}" >> "$ARM_FILE"
+echo "points=$POINTS" >> "$ARM_FILE"
+echo "points_mode=$POINTS_MODE" >> "$ARM_FILE"
 
 # Two jobs writing the same run directory would interleave their
 # checkpoints and produce a model that is neither arm.  The arm check
@@ -292,7 +329,7 @@ echo "DC_FIX=$DC_FIX -> ${DC_FIX_ARGS[*]:-(none)}"
 echo "OPACITY_RESET=$OPACITY_RESET -> ${OPACITY_ARGS[*]:-(none)}"
 echo "CHILD_COLOR_FROM_PARENT=$CHILD_COLOR_FROM_PARENT -> ${CHILD_ARGS[*]:-(none)}"
 echo "INIT_COLOR_GRAY=$INIT_COLOR_GRAY -> ${GRAY_ARGS[*]:-(none)}"
-echo "POINTS=${POINTS:-auto} -> ${POINT_ARGS[*]:-(auto)}"
+echo "POINTS=$POINTS (mode=$POINTS_MODE)"
 
 # ---------------------------------------------------------------- 1. preprocess
 if [[ -d "$PREPARED/image_white" ]]; then
@@ -338,6 +375,48 @@ fi
 ls -lh "$PREPARED/visibility.npz"
 ls "$PREPARED/image_white" | head -3
 
+# ---------------------------------------------------------------- the budget
+# The point budget buys pixels, not points, so the number of points a run
+# needs depends on how much subject its canvas shows: the 2048x1500 canvas
+# of this dataset shows 1.93x more subject area than the letterboxed
+# 1920x1080 canvas the base budget was measured on.  The automatic modes
+# therefore scale the budget with the content box of the prepared dataset,
+# which is why they can only be worked out now that the dataset is there.
+#
+# train.py works the same number out for itself, through the same function,
+# so the number below is the number the training runs with.
+if [[ "$POINTS_MODE" == "fixed" ]]; then
+  RESOLVED_POINTS="$POINTS_VALUE"
+  # The EDGS seeds are FPS-sampled to that count and the motion stage
+  # converges to it, so the model keeps the same number of points whatever
+  # the canvas is.
+  POINT_ARGS+=(--edgs_fps_target_points "$RESOLVED_POINTS"
+               --densify_target_points "$RESOLVED_POINTS")
+  echo "point budget: fixed at $RESOLVED_POINTS points"
+else
+  RESOLVE_ARGS=()
+  if [[ "$POINTS_MODE" == "base" ]]; then RESOLVE_ARGS+=(--base "$POINTS_VALUE"); fi
+  RESOLVED_POINTS="$("$PYEXE" scripts/local/resolve_point_budget.py "$PREPARED" \
+                     "${RESOLVE_ARGS[@]}" --explain)"
+  if [[ "$POINTS_MODE" == "base" ]]; then
+    # The base of the scaling is handed to train.py instead of the scaled
+    # number, so that the training keeps its own automatic behaviour: it
+    # still knows the budget came from a canvas and not from a count.
+    POINT_ARGS+=(--point_budget_base "$POINTS_VALUE")
+  fi
+  echo "point budget: $RESOLVED_POINTS points (${POINTS_MODE})"
+fi
+
+# A run that was started with one budget must not be continued with
+# another, and the number the automatic modes come to depends on the canvas
+# of the prepared dataset, so it is compared as well.
+if [[ -n "$HAVE_POINTS_RESOLVED" && "$HAVE_POINTS_RESOLVED" != "points_resolved=$RESOLVED_POINTS" ]]; then
+  echo "ERROR: $WORK was started with [$HAVE_POINTS_RESOLVED] but this run works out [$RESOLVED_POINTS]" >&2
+  echo "       a run must not be continued with a different point budget" >&2
+  exit 1
+fi
+echo "points_resolved=$RESOLVED_POINTS" >> "$ARM_FILE"
+
 # ---------------------------------------------------------------- 2. training
 MSKIP=$(last_ckt "$RUN/motion/track/ckt")
 if [[ "$MSKIP" -lt $((FRAMES - 1)) ]]; then
@@ -366,6 +445,27 @@ else
 fi
 ls "$RUN/motion/track/ckt" | head -3 || true
 ls "$RUN/appearance/ckt" | head -3 || true
+
+# The budget the training used is written into the manifest, so the number
+# the pipeline worked out can be checked against the number the model was
+# actually trained with.  A disagreement means the pipeline and train.py
+# disagree about the canvas, which would make the run hard to read.
+if [[ -f "$RUN/run_manifest.json" ]]; then
+  MANIFEST_POINTS="$("$PYEXE" - "$RUN/run_manifest.json" <<'PY'
+import json, sys
+try:
+    budget = json.load(open(sys.argv[1])).get("point_budget") or {}
+    print(budget.get("densify_target_points", "missing"))
+except Exception:
+    print("unreadable")
+PY
+)"
+  if [[ "$MANIFEST_POINTS" != "$RESOLVED_POINTS" ]]; then
+    echo "WARNING: the pipeline worked out $RESOLVED_POINTS points, the manifest says $MANIFEST_POINTS" >&2
+  else
+    echo "point budget: the manifest agrees, $MANIFEST_POINTS points"
+  fi
+fi
 
 # ---------------------------------------------------------------- 3. rendering
 echo "=== [3/3] 渲染 ==="

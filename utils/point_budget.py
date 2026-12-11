@@ -64,6 +64,28 @@ def scaled_target_points(base_points, content_size, reference_content_size):
     return int(round(base_points * content_area / reference_area))
 
 
+def resolve_point_budget(base_points, geometry):
+    """Return the point budget of a dataset with the given canvas geometry.
+
+    ``geometry`` is what read_canvas_geometry returns, or None for a dataset
+    that carries no canvas geometry.  Without it the budget of the reference
+    canvas is used, the same way a dataset prepared before the key existed is
+    treated.
+
+    train.py and the pipeline both resolve their budget through this
+    function, so the number the pipeline writes into its log is the number
+    the training runs with.
+    """
+    base_points = int(base_points)
+    if base_points < 1:
+        raise ValueError("The base point budget must be positive, got %d" % base_points)
+    if not geometry:
+        return base_points
+    return scaled_target_points(base_points,
+                                geometry["content_size"],
+                                geometry["reference_content_size"])
+
+
 def read_canvas_geometry(source_path):
     """Read the canvas geometry the preparation recorded in transforms.json.
 
