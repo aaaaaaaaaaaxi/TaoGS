@@ -2,6 +2,77 @@
 
 这份文档给 `xzhu021`（或任何第二个账号）使用，命令可以逐条复制粘贴。
 
+## 最终配方（2026-12-12 定版）
+
+**`--enable_opacity_reset` + `--init_color_gray`，DC floor 保持 0.01，点数走自动档。**
+
+| | 全图 PSNR | 前景 PSNR | 品红像素 |
+|---|---|---|---|
+| off 基线（无 opacity reset） | 26.88 | 22.18 | 15,123 |
+| **定版配方** | **28.67** | **23.99** | **12,761** |
+| 差 | **+1.79 dB** | **+1.81 dB** | **−15.6%** |
+
+三项同时更好，这就是这轮要找的东西。测它的作业是 `14443357`（commit `1e699a2`），
+产物在 `output/lilang_910_920_grayseed/`。
+
+配方等于这些开关，其余全部保持缺省：
+
+```
+--enable_opacity_reset          # PSNR 的主要来源：+1.50 dB
+--init_color_gray               # 种子从中性灰起步，不再取源像素颜色
+--first_frame_color_margin 0.01 # 灰种子下是空转（抬起 0/38569），留着无害
+--dc_floor_projection 0.01      # 保持 0.01，不要抬，见下面三条
+（不传 --densify_child_color_parent）
+（不传 --densify_target_points / --edgs_fps_target_points → 自动档 38569）
+```
+
+对应的流水线环境变量：
+
+```bash
+WORK_NAME=<新的目录>  FRAME_ST=910  FRAME_ED=920
+DC_FIX=all  DC_MARGIN=0.01  DC_FLOOR=0.01
+OPACITY_RESET=1  CHILD_COLOR_FROM_PARENT=0  INIT_COLOR_GRAY=1
+# POINTS 不设 → 自动档
+RENDER_CAMERAS 默认就是 "2 3"
+```
+
+整条命令（`TAOGS_PYTHON` 和 `TORCH_HOME` 必须在**当前 shell** 里 export 过，
+`--export=ALL` 才会带上它们）：
+
+```bash
+cd ~/ZXL/TaoGS
+export PATH=/opt/slurm/bin:$PATH
+export TAOGS_PYTHON=/hpc2hdd/home/ntang745/.conda/envs/taogs/bin/python
+export TORCH_HOME=/hpc2hdd/home/ntang745/.cache/torch
+WORK=lilang_910_920_grayseed
+mkdir -p "$PWD/output/$WORK/logs"
+sbatch --parsable --job-name=op910_grey --partition=emergency_gpu \
+  --gres=gpu:a800:1 --nodes=1 --ntasks=1 --cpus-per-task=8 --time=12:00:00 \
+  --output="$PWD/output/$WORK/logs/pipeline_%j.log" \
+  --export=ALL,WORK_NAME=$WORK,FRAME_ST=910,FRAME_ED=920,DC_FIX=all,DC_MARGIN=0.01,DC_FLOOR=0.01,OPACITY_RESET=1,CHILD_COLOR_FROM_PARENT=0,INIT_COLOR_GRAY=1,PREPARED_INPLACE=1,REUSE_PREPARED=/hpc2hdd/home/ntang745/workspace_gaussian/TaoGS/output/lilang_910_1010_taogs_2048/prepared,SOURCE=/hpc2hdd/home/ntang745/workspace/HiFiHuman/huangmeixi/Video_20260728_344_lilang_new \
+  scripts/local/pipeline_opacity_reset_ab.sh
+```
+
+评测：
+
+```bash
+PY=/hpc2hdd/home/ntang745/.conda/envs/taogs/bin/python
+$PY scripts/local/dcfix_eval_fast.py --frames 10 --camera-ids 2 3 --workers 32 --per-frame --per-camera \
+  --run "off=$PWD/output/lilang_910_920_opreset_off/render" \
+  --run "grey=$PWD/output/lilang_910_920_grayseed/render"
+```
+
+**三条已经试过、都被否掉的路，别再走：**
+
+| 别做 | 实测 | 作业号 |
+|---|---|---|
+| 抬 DC floor | 灰臂上 0.30 → 品红 **+43.3%**、PSNR −0.52 dB（被高阶 SH 绕过） | `14455180` |
+| 砍点数 | 20,000 点 → PSNR −0.52 dB、品红 **+25.7%** | `14450758` |
+| 继承母点颜色 | 品红 **+37.2%**（拆掉了混合规则附带的抬绿副作用） | `14430849` |
+
+剩下的品红要靠"总绿下限"（限制绿通道高阶 SH 系数）才能治 —— frame 1 的确认品红点
+100% 是 SH 把总绿拉到 0。这条**没有实现**，是有意停在这里。
+
 ## 工作约定（2026-12-09 起）
 
 分工变了：**代码、提交、训练产物全部在 `xzhu021` 自己这边**，原来的账号
