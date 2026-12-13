@@ -346,11 +346,15 @@ echo "POINTS=$POINTS (mode=$POINTS_MODE)"
 echo "VISIBILITY_RESOLUTION=$VISIBILITY_RESOLUTION"
 
 # ---------------------------------------------------------------- 1. preprocess
-if [[ -d "$PREPARED/image_white" ]]; then
-  # A resumed run: the prepared sequence is already there.  Running the
+# The preparation writes the visibility last, so a prepared sequence is
+# complete exactly when visibility.npz is there.  image_white alone is also
+# there after a preparation that was interrupted half way, and skipping the
+# preparation then would leave the run without the flow it trains on.
+if [[ -f "$PREPARED/visibility.npz" ]]; then
+  # A resumed run: the prepared sequence is complete.  Running the
   # preparation again would fail on the differing preprocessing metadata.
   echo "=== [1/3] 准备图已存在, 跳过预处理 ==="
-elif [[ -n "$REUSE_PREPARED" && -d "$REUSE_PREPARED/image_white" ]]; then
+elif [[ -n "$REUSE_PREPARED" && -f "$REUSE_PREPARED/visibility.npz" ]]; then
   echo "=== [1/3] 复用已验证的准备图 $REUSE_PREPARED ==="
   mkdir -p "$PREPARED"
   # Copy the contents, not the directory: `cp -a src dst` puts the source
@@ -385,6 +389,9 @@ else
   if [[ "$PRESERVE_ASPECT" == "1" ]]; then PREPARE_ARGS+=(--preserve-aspect); fi
   if [[ -n "$CANVAS_W" ]]; then PREPARE_ARGS+=(--canvas-width "$CANVAS_W"); fi
   if [[ -n "$CANVAS_H" ]]; then PREPARE_ARGS+=(--canvas-height "$CANVAS_H"); fi
+  # The preparation keeps the cameras whose visibility is already there and
+  # only computes the missing ones, so an interrupted preparation is
+  # resumed rather than restarted.
   "$PYEXE" scripts/prepare_processed_sequence.py "${PREPARE_ARGS[@]}"
 fi
 ls -lh "$PREPARED/visibility.npz"
