@@ -22,6 +22,11 @@
 #   RENDER_CAMERAS   the camera IDs to render, e.g. "2 3"     (default "2 3")
 #   CANVAS_W/H       the prepared canvas                    (default: reuse only)
 #   PRESERVE_ASPECT  "1" to letterbox the source            (required when preparing)
+#   VISIBILITY_RESOLUTION
+#                    "native" to track the source pixels and map the tracks
+#                    into the canvas, "canvas" to track the canvas itself
+#                    (default native, which is what the reference prepared
+#                    sequence of this dataset was made with)
 #   DC_FIX           margin,floor,all or off                (default all)
 #   DC_MARGIN        the value of --first_frame_color_margin (default 0.01)
 #   DC_FLOOR         the value of --dc_floor_projection      (default 0.01)
@@ -95,6 +100,14 @@ CANVAS_W="${CANVAS_W:-}"
 CANVAS_H="${CANVAS_H:-}"
 PRESERVE_ASPECT_SET="${PRESERVE_ASPECT+x}"
 PRESERVE_ASPECT="${PRESERVE_ASPECT:-0}"
+# The resolution the visibility is tracked at.  "native" runs CoTracker on
+# the untouched source pixels and maps the tracks into the canvas
+# afterwards; "canvas" tracks the downscaled canvas instead.  The reference
+# prepared sequence of this dataset -- and with it every arm of the A/B --
+# was made with "native", so a run that prepares its own data has to use
+# "native" too, or it trains on a different dataset than the arms it is
+# compared against.
+VISIBILITY_RESOLUTION="${VISIBILITY_RESOLUTION:-native}"
 DC_FIX="${DC_FIX:-all}"
 # The two margins can be set on their own, so that one of them can be swept
 # without touching the other.  DC_FIX still decides which of them are on.
@@ -330,6 +343,7 @@ echo "OPACITY_RESET=$OPACITY_RESET -> ${OPACITY_ARGS[*]:-(none)}"
 echo "CHILD_COLOR_FROM_PARENT=$CHILD_COLOR_FROM_PARENT -> ${CHILD_ARGS[*]:-(none)}"
 echo "INIT_COLOR_GRAY=$INIT_COLOR_GRAY -> ${GRAY_ARGS[*]:-(none)}"
 echo "POINTS=$POINTS (mode=$POINTS_MODE)"
+echo "VISIBILITY_RESOLUTION=$VISIBILITY_RESOLUTION"
 
 # ---------------------------------------------------------------- 1. preprocess
 if [[ -d "$PREPARED/image_white" ]]; then
@@ -365,6 +379,7 @@ else
   done
   PREPARE_ARGS=(--source "$VIEW" --output "$PREPARED" --frame-ed "$FRAMES"
                 --no-point-cloud
+                --visibility-resolution "$VISIBILITY_RESOLUTION"
                 --cotracker-root "$REPO/third_party/co-tracker"
                 --checkpoint "$REPO/third_party/co-tracker/checkpoints/scaled_offline.pth")
   if [[ "$PRESERVE_ASPECT" == "1" ]]; then PREPARE_ARGS+=(--preserve-aspect); fi
