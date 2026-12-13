@@ -379,7 +379,17 @@ else
   VIEW="$WORK/src_seq_${FRAME_ST}_${FRAME_ED}"
   mkdir -p "$VIEW"
   for ((i = 0; i < FRAMES; i++)); do
-    ln -s "$SOURCE/$((FRAME_ST + i))" "$VIEW/$i"
+    # -f: a resumed run finds the links of the interrupted attempt and has
+    # to be able to replace them.
+    ln -sfn "$SOURCE/$((FRAME_ST + i))" "$VIEW/$i"
+  done
+  # The camera calibration lives next to the frames in the source, not in
+  # the view, so the view has to carry it: the preparation reads the poses
+  # from source/transforms.json and the images from source/<frame>/.
+  for calibration in transforms.json colmap; do
+    if [[ -e "$SOURCE/$calibration" ]]; then
+      ln -sfn "$SOURCE/$calibration" "$VIEW/$calibration"
+    fi
   done
   PREPARE_ARGS=(--source "$VIEW" --output "$PREPARED" --frame-ed "$FRAMES"
                 --no-point-cloud
